@@ -72,7 +72,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "Whale and exchange flows by day, the last 30 days",
       "Transfers of 50M+ XLM",
       "The alert feed, an hour behind",
-      "The Stellar DeFi map by day (Blend so far), the last 30 days",
+      "The Stellar DeFi map by day (Blend and the DEXs so far), the last 30 days",
       "On-chain liquidations, an hour behind",
     ],
     delayMinutes: 60,
