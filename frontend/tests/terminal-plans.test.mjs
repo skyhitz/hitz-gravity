@@ -179,3 +179,8 @@ test("lending datasets: the copy promises only the lenders measured so far (Blen
   const map = lines.find((f) => /DeFi map/.test(f));
   assert.match(map ?? "", /Blend/);
 });
+
+test("lending datasets: the DeFi map's copy names what it measures", () => {
+  const map = publicPlans().flatMap((p) => p.features).find((f) => /DeFi map/.test(f));
+  assert.match(map ?? "", /Blend and the DEXs/);
+});
