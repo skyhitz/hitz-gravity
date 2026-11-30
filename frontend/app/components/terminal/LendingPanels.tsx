@@ -10,6 +10,7 @@
 import { Fragment as Frag } from "react";
 import { TimeSeriesChart } from "../TimeSeriesChart";
 import { Body, Panel, Row, usePoll } from "./Panels";
+import { comparableTotals } from "./defiSeries";
 import { day, frac, pct, price, short, timeUtc, usd, xlm } from "./format";
 
 const DAY_MS = 86_400_000;
@@ -49,12 +50,16 @@ export function DefiPanel({ version }: { version: number }) {
             byProtocol.set(r.protocol, p);
           }
           const rows = [...byProtocol.values()].sort((a, b) => b.held - a.held);
-          const totals = new Map<string, number>();
-          for (const r of d.rows) totals.set(r.day, (totals.get(r.day) ?? 0) + (r.held_usd ?? 0));
-          const points = [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [Date.parse(`${k}T00:00:00Z`) / 1000, v] as [number, number]);
+          // Only days every protocol listed was measured: a protocol joining the map is not growth.
+          const { points, from } = comparableTotals(d.rows);
           return (
             <div className="space-y-2">
-              {points.length > 1 ? <TimeSeriesChart points={points} color="var(--accent)" label="Held" formatValue={(v) => usd(v)} formatTick={(v) => usd(v, 0)} /> : null}
+              {points.length > 1 ? <TimeSeriesChart points={points} color="var(--accent)" label="Held" formatValue={(v) => usd(v)} formatTick={(v) => usd(v, 0)} daily /> : null}
+              {from ? (
+                <p className="text-[11px] text-muted">
+                  {points.length > 1 ? `Totals from ${day(from)}, the first day every protocol listed was measured.` : `The totals line needs two days with every protocol listed; the first was ${day(from)}.`}
+                </p>
+              ) : null}
               <div className="grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-0.5 text-[11px] font-mono">
                 <span className="text-muted">{day(latest)}</span>
                 <span className="text-muted text-right">held</span>

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { axisLabel, fmtDate, fmtDateTime, fmtDay, LONG_SPAN_S } from "../app/components/chartTime.ts";
+import { axisLabel, dailyTicks, fmtDate, fmtDateTime, fmtDay, LONG_SPAN_S, tickCount } from "../app/components/chartTime.ts";
 
 const s = (y, m, d, h = 0) => Date.UTC(y, m - 1, d, h) / 1000;
 const DAY = 86_400;
@@ -28,4 +28,23 @@ test("point formats", () => {
   assert.equal(fmtDay(s(2021, 1, 30)), "Jan 30, 2021");
   assert.equal(fmtDate(s(2021, 1, 30)), "Jan 30");
   assert.equal(fmtDateTime(s(2026, 9, 21, 14)), "Sep 21, 14:00 UTC");
+});
+
+test("a daily series never shows a time on its axis, however short its span", () => {
+  assert.equal(axisLabel(s(2026, 11, 28), DAY, 2, true), "Nov 28");
+  assert.equal(axisLabel(s(2024, 1, 15), 3 * 365 * DAY, 1000, true), "Jan 2024");
+});
+
+test("the axis carries as many labels as its width fits, two to four", () => {
+  assert.equal(tickCount(150), 2);
+  assert.equal(tickCount(300), 2);
+  assert.equal(tickCount(400), 3);
+  assert.equal(tickCount(900), 4);
+});
+
+test("a daily series labels its own days, spread evenly, never the same day twice", () => {
+  const two = [s(2026, 11, 28), s(2026, 11, 29)];
+  assert.deepEqual(dailyTicks(two, 4), two);
+  const month = Array.from({ length: 30 }, (_, i) => s(2026, 11, 1) + i * DAY);
+  assert.deepEqual(dailyTicks(month, 3), [month[0], month[15], month[29]]);
 });
