@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { axisLabel, fmtDate, fmtDateTime, fmtDay } from "./chartTime";
+import { axisLabel, dailyTicks, fmtDate, fmtDateTime, fmtDay, tickCount } from "./chartTime";
 
 export { fmtDate, fmtDateTime };
 
@@ -84,9 +84,11 @@ export function TimeSeriesChart({
     const bottom = PAD.top + innerH;
     const area = `${line}L${x(t1).toFixed(1)},${bottom}L${x(t0).toFixed(1)},${bottom}Z`;
     const yTicks = niceTicks(lo, hi, 3);
-    const xTicks = Array.from({ length: 4 }, (_, i) => t0 + ((t1 - t0) * (i + 0.5)) / 4);
+    // As many time labels as the width fits; a daily series puts them on its own days.
+    const n = tickCount(innerW);
+    const xTicks = daily ? dailyTicks(points.map(([t]) => t), n) : Array.from({ length: n }, (_, i) => t0 + ((t1 - t0) * (i + 0.5)) / n);
     return { x, y, line, area, bottom, yTicks, xTicks, t0, t1, innerW };
-  }, [points, width]);
+  }, [points, width, daily]);
 
   const nearest = (clientX: number) => {
     if (!geo || !wrapRef.current) return null;
@@ -154,11 +156,16 @@ export function TimeSeriesChart({
               </text>
             </g>
           ))}
-          {geo.xTicks.map((t) => (
-            <text key={t} className="tick" x={geo.x(t)} y={CHART_H - 6} textAnchor="middle">
-              {axisLabel(t, geo.t1 - geo.t0, points.length)}
-            </text>
-          ))}
+          {geo.xTicks.map((t) => {
+            // A label on the plot's first or last day leans inward, so it is not cut off.
+            const x = geo.x(t);
+            const anchor = x - PAD.left < 30 ? "start" : PAD.left + geo.innerW - x < 30 ? "end" : "middle";
+            return (
+              <text key={t} className="tick" x={x} y={CHART_H - 6} textAnchor={anchor}>
+                {axisLabel(t, geo.t1 - geo.t0, points.length, daily)}
+              </text>
+            );
+          })}
           <path d={geo.area} fill={`url(#${washId})`} />
           <path className="line" d={geo.line} />
           {endPoint && !hover && <circle className="end" cx={geo.x(endPoint[0])} cy={geo.y(endPoint[1])} r={4} />}
