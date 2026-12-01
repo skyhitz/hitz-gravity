@@ -22,7 +22,9 @@ export type Dataset =
   | "lending"
   | "ladder"
   | "auctions"
-  | "borrowers";
+  | "borrowers"
+  // The XLM catalyst calendar (the data worker's src/services/terminalCatalysts.ts).
+  | "catalysts";
 export type Resolution = "1m" | "5m" | "1h" | "1d";
 
 const MINUTE = 60_000;
@@ -56,7 +58,7 @@ export interface Plan {
   webhooks: number;
 }
 
-const BASE: readonly Dataset[] = ["overview", "spreads", "liquidations", "flows", "transfers", "alerts", "status", "defi", "auctions"];
+const BASE: readonly Dataset[] = ["overview", "spreads", "liquidations", "flows", "transfers", "alerts", "status", "defi", "auctions", "catalysts"];
 const LIVE: readonly Dataset[] = [...BASE, "liquidation_feed", "leverage", "books", "sdf", "lending", "ladder"];
 
 export const PLANS: Record<PlanId, Plan> = {
@@ -74,6 +76,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "The alert feed, an hour behind",
       "The Stellar DeFi map by day (Blend and the DEXs so far), the last 30 days",
       "On-chain liquidations, an hour behind",
+      "The catalyst calendar: upgrades, Meridian, filings and announcements, an hour behind",
     ],
     delayMinutes: 60,
     intradayDays: 7,
