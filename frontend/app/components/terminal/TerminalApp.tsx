@@ -17,6 +17,7 @@ import { KeysAndHooks, Pricing, useTerminalSignIn } from "./Account";
 import { AlertsPanel, BooksPanel, FeedPanel, FlowsPanel, LeveragePanel, LiquidationsPanel, OverviewStrip, SdfPanel, SpreadsPanel, TransfersPanel } from "./Panels";
 import { stamp } from "./format";
 import { AuctionsPanel, BorrowersPanel, DefiPanel, LendingPanel } from "./LendingPanels";
+import { CatalystPanel } from "./CatalystPanel";
 
 const SITE = "https://skyhitz.io";
 
@@ -37,6 +38,7 @@ const ENDPOINTS: [string, string][] = [
   ["GET /data/ladder?resolution=1h|1d", "On-chain debt by how far XLM must fall to liquidate it"],
   ["GET /data/auctions?limit=100", "Each Blend liquidation auction (fillers on Institutional)"],
   ["GET /data/borrowers?day=2026-01-01", "Every Blend borrower and its liquidation price (Institutional)"],
+  ["GET /data/catalysts?from=2026-01-01", "The XLM catalyst calendar: what is coming, and each announcement where it was published first"],
   ["GET /data/status", "When each dataset last updated"],
 ];
 
@@ -126,6 +128,8 @@ export default function TerminalApp() {
             <SdfPanel version={version} plans={plans} />
           </div>
         </div>
+
+        <CatalystPanel version={version} />
 
         <div className="grid gap-3 lg:grid-cols-3">
           <DefiPanel version={version} />

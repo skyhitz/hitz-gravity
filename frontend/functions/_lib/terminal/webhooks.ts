@@ -19,6 +19,7 @@ export const ALERT_KINDS = [
   "spread_spike",
   "onchain_liquidation",
   "debt_near_liquidation",
+  "catalyst",
 ] as const;
 
 export interface Alert {

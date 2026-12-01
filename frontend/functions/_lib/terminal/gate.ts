@@ -28,6 +28,7 @@ export const METHOD: Record<Dataset, string> = {
   ladder: "terminalLadder",
   auctions: "terminalAuctions",
   borrowers: "terminalBorrowers",
+  catalysts: "terminalCatalysts",
 };
 export const DATASETS = Object.keys(METHOD) as Dataset[];
 const BINNED: readonly Dataset[] = ["spreads", "liquidations", "leverage", "books", "lending", "ladder"];
@@ -101,6 +102,25 @@ export function gate(plan: Plan, dataset: string, params: Record<string, string 
     const n = Number(params.limit ?? 100);
     return Number.isFinite(n) ? Math.max(1, Math.min(MAX_LIMIT, Math.floor(n))) : 100;
   })();
+
+  // The catalyst calendar: a plan's delay, and as far back as its daily series reach (the stories are dated, not binned).
+  if (ds === "catalysts") {
+    const fromT = parseTime(params.from);
+    const toT = parseTime(params.to);
+    if (Number.isNaN(fromT) || Number.isNaN(toT)) return { ok: false, status: 400, code: "invalid_time", message: "from and to are ISO dates or ms since the epoch." };
+    const toMs = Math.min(toT ?? liveTo, liveTo);
+    if (toT !== null && toT > liveTo && plan.delayMinutes > 0) limited.push(`data ${plan.delayMinutes} minutes behind on the ${plan.name} plan`);
+    const earliest = plan.dailyDays === null ? Date.parse(`${FIRST_DAY}T00:00:00Z`) : nowMs - plan.dailyDays * DAY;
+    let fromMs = fromT ?? toMs - 30 * DAY;
+    if (fromMs < earliest) {
+      fromMs = earliest;
+      limited.push(`history starts ${plan.dailyDays} days back on the ${plan.name} plan`);
+    }
+    fromMs = Math.min(fromMs, toMs);
+    meta.from = iso(fromMs);
+    meta.to = iso(toMs);
+    return done({ fromMs, toMs, limit });
+  }
 
   if ((DAILY as readonly Dataset[]).includes(ds)) {
     const earliest = plan.dailyDays === null ? FIRST_DAY : isoDay(nowMs - plan.dailyDays * DAY);
