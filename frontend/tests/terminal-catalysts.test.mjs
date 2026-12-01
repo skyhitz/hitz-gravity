@@ -63,3 +63,10 @@ test("catalyst rows: what is ahead by date, then the latest newest first at each
   assert.equal(r.latest[2].when, "Nov 20");
   assert.deepEqual(catalystRows({ upcoming: [], rows: [] }), { ahead: [], latest: [] });
 });
+
+test("catalyst rows: only https links reach the page", () => {
+  const odd = { id: "prn:9", kind: "wire", title: "Odd", url: "javascript:alert(1)", source: "prnewswire.com", published_at: T0 - DAY, precision: "minute",
+    scheduled: false, event_at: null, event_precision: null, event_note: null, sources: [] };
+  assert.equal(catalystRows({ upcoming: [], rows: [odd] }).latest[0].url, "");
+  assert.equal(catalystRows({ upcoming: [{ ...odd, scheduled: true, event_at: T0 + DAY, url: "http://example.com/x" }], rows: [] }).ahead[0].url, "");
+});

@@ -70,11 +70,13 @@ function label(c: Catalyst): string {
 }
 
 const timeOf = (c: Catalyst) => (c.scheduled ? c.event_at : c.published_at) ?? 0;
+/** Only an https link reaches the page; anything else shows as plain text. */
+const safeUrl = (u: string) => (/^https:\/\//.test(u) ? u : "");
 
 export function catalystRows(view: { upcoming: Catalyst[]; rows: Catalyst[] }): { ahead: AheadRow[]; latest: LatestRow[] } {
   const ahead = [...view.upcoming]
     .sort((a, b) => (a.event_at ?? 0) - (b.event_at ?? 0))
-    .map((c) => ({ key: c.id, when: dayYear(c.event_at), title: c.title, source: c.source, url: c.url }));
+    .map((c) => ({ key: c.id, when: dayYear(c.event_at), title: c.title, source: c.source, url: safeUrl(c.url) }));
   const latest = [...view.rows]
     .sort((a, b) => timeOf(b) - timeOf(a))
     .map((c) => {
@@ -82,7 +84,7 @@ export function catalystRows(view: { upcoming: Catalyst[]; rows: Catalyst[] }): 
       const minute = (c.scheduled ? c.event_precision : c.precision) === "minute";
       const title = c.kind === "upgrade" && c.ledger !== undefined ? `Protocol ${c.version} went live on mainnet` : c.title;
       const also = [...new Set(c.sources.map((s) => s.source))].filter((s) => s !== c.source);
-      return { key: c.id, when: minute ? stamp(t) : day(t), label: label(c), title, source: c.source, also, url: c.url };
+      return { key: c.id, when: minute ? stamp(t) : day(t), label: label(c), title, source: c.source, also, url: safeUrl(c.url) };
     });
   return { ahead, latest };
 }

@@ -28,9 +28,13 @@ export function CatalystPanel({ version }: { version: number }) {
                     {ahead.map((r) => (
                       <li key={r.key} className="py-1 grid grid-cols-[6.5rem_1fr] gap-2">
                         <span className="text-muted tabular-nums">{r.when}</span>
-                        <a href={r.url} target="_blank" rel="noopener noreferrer" className="truncate hover:underline" title={`${r.title} (${r.source})`}>
-                          {r.title}
-                        </a>
+                        {r.url ? (
+                          <a href={r.url} target="_blank" rel="noopener noreferrer" className="truncate hover:underline" title={`${r.title} (${r.source})`}>
+                            {r.title}
+                          </a>
+                        ) : (
+                          <span className="truncate">{r.title}</span>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -47,9 +51,13 @@ export function CatalystPanel({ version }: { version: number }) {
                         <span className="text-muted tabular-nums">{r.when}</span>
                         <span className="hidden sm:block text-muted truncate">{r.label}</span>
                         <span className="min-w-0">
-                          <a href={r.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
-                            {r.title}
-                          </a>
+                          {r.url ? (
+                            <a href={r.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
+                              {r.title}
+                            </a>
+                          ) : (
+                            r.title
+                          )}
                           <span className="text-muted">{` (${r.source}${r.also.length ? `, also ${r.also.join(", ")}` : ""})`}</span>
                         </span>
                       </li>
