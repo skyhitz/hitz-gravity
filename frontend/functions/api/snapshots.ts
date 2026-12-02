@@ -6,9 +6,9 @@
 //     Hourly HITZ/USD since launch, liquidity-weighted across the
 //     registered HITZ pools (model: _lib/price-model.ts).
 //   GET /api/liquidity
-//     → { asOf, pools, totals, volume: {h24, d7, d30}, history: [[hour, tvlUsd]] }
-//     Per-pool depth, ±2% depth, cross-pool spread, swap volume and fees,
-//     and hourly TVL over the last 30 days.
+//     → { asOf, pools, totals, volume: {h24, d7, d30, all}, history: [[hour, tvlUsd]] }
+//     Per-pool depth, ±2% depth, cross-pool spread, swap volume and fees
+//     (24h, 7d, 30d and all time), and hourly TVL over the last 30 days.
 //   GET /api/traction
 //     → { asOf, since, window, months, allTime, channels, holders }
 //     Active non-infrastructure accounts, acquisition channels (email

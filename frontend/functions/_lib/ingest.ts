@@ -14,7 +14,7 @@
 //                              RPC), or an AMM's update_reserves (Stellar Expert)
 //   5. Quote prices          — Horizon hourly VWAP vs USDC
 //   6. Price series          — recompute changed hours → price_hourly + snapshot
-//   7. Liquidity             — depth, volume, fees, TVL trend (last 30 days) → snapshot
+//   7. Liquidity             : depth, volume (24h / 7d / 30d, all time), fees, TVL trend (last 30 days) → snapshot
 //   8. Traction              : active accounts, acquisition channels, holders (hourly) → snapshot
 //                              (holders from our own index: the D1 `holders` table, see _lib/holders.ts)
 
@@ -37,9 +37,9 @@ import {
   type PoolMeta,
   type PriceSnapshot,
   type QuoteKind,
-  type ReservePoint,
 } from "./price-model";
 import { holderAddressesOf, indexHolders, readAllBalances } from "./holders";
+import { firstReserveTs, loadLiquidityInputs, loadPoolHistory } from "./pool-history";
 import { getSponsorAddress, simulateView } from "./stellar";
 import { summarizeTraction, type HolderBalance } from "./traction-model";
 import type { Env } from "./types";
@@ -59,7 +59,12 @@ export const PRICE_SNAPSHOT_KEY = "price-history";
 export const LIQUIDITY_SNAPSHOT_KEY = "liquidity";
 export const TRACTION_SNAPSHOT_KEY = "traction";
 
-/** Liquidity metrics look back 30 days: bounded reads no matter how old the pools get. */
+/**
+ * The liquidity snapshot's hourly TVL series and its 24h / 7d / 30d volume
+ * windows look back 30 days. Its all-time volume reads from the active pools'
+ * first event, so those reads grow with the vault's age: about 35 rows a day
+ * at the Nov 2026 pace (its swaps plus an hourly XLM price).
+ */
 const LIQUIDITY_WINDOW_S = 30 * 86_400;
 
 export async function runIngest(env: Env): Promise<Record<string, unknown>> {
@@ -662,14 +667,10 @@ async function rebuildPrice(env: Env, changedFrom: number | null) {
   // Never recompute hours before the active pools have any reserves: those
   // hours belong to pools that have since left the registry (the Aquarius
   // era), and recomputing them without those pools would erase them.
-  const firstActive = await env.DB.prepare(
-    `SELECT min(ts) AS ts FROM pool_reserves WHERE pool IN (${priced.map(() => "?").join(", ")})`
-  )
-    .bind(...priced.map((p) => p.address))
-    .first<{ ts: number | null }>();
-  if (firstActive?.ts == null) return { skipped: "no reserves for the active pools yet" };
-  from = Math.max(from, hourOf(firstActive.ts));
-  const { reserves, seedReserves, quotes, seedQuotes } = await loadWindow(env, priced, from);
+  const firstActive = await firstReserveTs(env.DB, priced);
+  if (firstActive === null) return { skipped: "no reserves for the active pools yet" };
+  from = Math.max(from, hourOf(firstActive));
+  const { reserves, seedReserves, quotes, seedQuotes } = await loadPoolHistory(env.DB, priced, from);
 
   const hours = computeHours({
     pools: priced,
@@ -699,45 +700,6 @@ async function rebuildPrice(env: Env, changedFrom: number | null) {
 async function loadPricedPools(env: Env): Promise<PoolMeta[]> {
   const { results } = await env.DB.prepare("SELECT * FROM pools WHERE active = 1").all<PoolRow>();
   return results.map(toPoolMeta).filter((p) => p.quoteKind !== "unpriced");
-}
-
-/**
- * Reserves and quote prices from `from` onward, plus each series' last value
- * before it (so forward-fill is right at the window start).
- */
-async function loadWindow(env: Env, pools: PoolMeta[], from: number) {
-  const seedReserves = new Map<string, { hitz: bigint; quote: bigint }>();
-  const reserves: ReservePoint[] = [];
-  for (const p of pools) {
-    const seed = await env.DB.prepare(
-      "SELECT hitz, quote FROM pool_reserves WHERE pool = ? AND ts < ? ORDER BY ts DESC, event_id DESC LIMIT 1"
-    )
-      .bind(p.address, from)
-      .first<{ hitz: string; quote: string }>();
-    if (seed) seedReserves.set(p.address, { hitz: BigInt(seed.hitz), quote: BigInt(seed.quote) });
-    const { results } = await env.DB.prepare(
-      "SELECT event_id, ts, hitz, quote FROM pool_reserves WHERE pool = ? AND ts >= ? ORDER BY ts, event_id"
-    )
-      .bind(p.address, from)
-      .all<{ event_id: string; ts: number; hitz: string; quote: string }>();
-    for (const r of results) {
-      reserves.push({ pool: p.address, ts: r.ts, eventId: r.event_id, hitz: BigInt(r.hitz), quote: BigInt(r.quote) });
-    }
-  }
-
-  const seedQuotes = new Map<string, number>();
-  const quotes = new Map<string, [number, number][]>();
-  for (const quoteId of new Set(pools.map((p) => p.quoteId).filter((q): q is string => !!q))) {
-    const seed = await env.DB.prepare("SELECT usd FROM quote_prices WHERE quote = ? AND hour < ? ORDER BY hour DESC LIMIT 1")
-      .bind(quoteId, from)
-      .first<{ usd: number }>();
-    if (seed) seedQuotes.set(quoteId, seed.usd);
-    const { results } = await env.DB.prepare("SELECT hour, usd FROM quote_prices WHERE quote = ? AND hour >= ? ORDER BY hour")
-      .bind(quoteId, from)
-      .all<{ hour: number; usd: number }>();
-    quotes.set(quoteId, results.map((r) => [r.hour, r.usd]));
-  }
-  return { reserves, seedReserves, quotes, seedQuotes };
 }
 
 // ─── 7. Liquidity ────────────────────────────────────────────────────────────
@@ -784,7 +746,7 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
   }
 
   const fromHour = hourOf(nowTs - LIQUIDITY_WINDOW_S);
-  const data = await loadWindow(env, pools, fromHour);
+  const data = await loadLiquidityInputs(env.DB, pools, fromHour);
   const snapshot = summarizeLiquidity({
     pools,
     fromHour,
@@ -801,7 +763,12 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
   await env.DB.prepare("INSERT OR REPLACE INTO snapshots (key, json, updated_at) VALUES (?, ?, ?)")
     .bind(LIQUIDITY_SNAPSHOT_KEY, JSON.stringify(snapshot), snapshot.asOf)
     .run();
-  return { tvlUsd: snapshot.totals.tvlUsd, volume30dUsd: snapshot.volume.d30.usd, points: snapshot.history.length };
+  return {
+    tvlUsd: snapshot.totals.tvlUsd,
+    volume30dUsd: snapshot.volume.d30.usd,
+    volumeAllUsd: snapshot.volume.all?.usd,
+    points: snapshot.history.length,
+  };
 }
 
 // ─── 8. Traction ─────────────────────────────────────────────────────────────
