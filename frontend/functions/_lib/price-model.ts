@@ -372,8 +372,13 @@ function emptyWindow(): VolumeWindow {
 
 /**
  * Liquidity snapshot for the window [fromHour, now]: current per-pool depth,
- * swap volume and fees for 24h / 7d / 30d, ±2% depth, cross-pool spread and
- * an hourly TVL series. Same inputs as `computeHours`, plus each pool's fee.
+ * swap volume and fees for 24h / 7d / 30d and all time, ±2% depth,
+ * cross-pool spread and an hourly TVL series. Same inputs as `computeHours`,
+ * plus each pool's fee.
+ *
+ * `reserves` may start before `fromHour`: the hourly series still starts at
+ * `fromHour`, and `volume.all` counts every swap in `reserves`, so passing
+ * each pool's whole history makes it all-time.
  */
 export function summarizeLiquidity(args: {
   pools: PoolMeta[];
@@ -403,11 +408,12 @@ export function summarizeLiquidity(args: {
       : quoteUsdAt(quotes.get(pool.quoteId ?? "") ?? [], args.seedQuotes.get(pool.quoteId ?? ""), ts);
 
   // Volume: classify every reserve change against the pool's previous state.
-  const volume = { h24: emptyWindow(), d7: emptyWindow(), d30: emptyWindow() };
+  const volume = { h24: emptyWindow(), d7: emptyWindow(), d30: emptyWindow(), all: emptyWindow() };
   const windows: [VolumeWindow, number][] = [
     [volume.h24, args.nowTs - 86_400],
     [volume.d7, args.nowTs - 7 * 86_400],
     [volume.d30, args.nowTs - 30 * 86_400],
+    [volume.all, -Infinity],
   ];
   const state = new Map(args.seedReserves);
   for (const r of reserves) {
@@ -512,7 +518,7 @@ export function summarizeLiquidity(args: {
       depthUp2Usd: money(pools.reduce((s, p) => s + p.depthUp2Usd, 0)),
       depthDown2Usd: money(pools.reduce((s, p) => s + p.depthDown2Usd, 0)),
     },
-    volume: { h24: win(volume.h24), d7: win(volume.d7), d30: win(volume.d30) },
+    volume: { h24: win(volume.h24), d7: win(volume.d7), d30: win(volume.d30), all: win(volume.all) },
     history: hours.map((h): [number, number] => [h.hour, money(2 * h.quoteSideUsd)]),
   };
 }
