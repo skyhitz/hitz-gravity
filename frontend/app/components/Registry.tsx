@@ -60,7 +60,7 @@ export default function RegistryCardPair() {
   }, []);
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 16 }}>
+    <div className="registry-pair">
       <RegistryCard title="Registered Pools" kind="pool" state={state} onRefresh={refresh} />
       <RegistryCard
         title="Registered Routers"

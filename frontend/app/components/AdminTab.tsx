@@ -109,51 +109,54 @@ export default function AdminTab() {
         </div>
       </div>
 
-      {TOOLS.map(({ number, title, subtitle, icon, iconBg, iconColor, Component }) => {
-        const open = openNum === number;
-        return (
-          <div key={number} className={`tool-card ${open ? "open" : ""}`}>
-            <button
-              type="button"
-              className="tool-head"
-              onClick={() => setOpenNum(open ? null : number)}
-              aria-expanded={open}
-            >
-              <div
-                className="tool-icon"
-                style={{ background: iconBg, color: iconColor }}
+      {/* One column on a phone, two on a wide screen (globals.css, .admin-tools). */}
+      <div className="admin-tools">
+        {TOOLS.map(({ number, title, subtitle, icon, iconBg, iconColor, Component }) => {
+          const open = openNum === number;
+          return (
+            <div key={number} className={`tool-card ${open ? "open" : ""}`}>
+              <button
+                type="button"
+                className="tool-head"
+                onClick={() => setOpenNum(open ? null : number)}
+                aria-expanded={open}
               >
-                {icon}
-              </div>
-              <div className="tool-txt">
-                <div className="tool-num">
-                  {String(number).padStart(2, "0")}
+                <div
+                  className="tool-icon"
+                  style={{ background: iconBg, color: iconColor }}
+                >
+                  {icon}
                 </div>
-                <div className="tool-ttl">{title}</div>
-                <div className="tool-sub">{subtitle}</div>
-              </div>
-              <svg
-                className="tool-chev"
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M19 9l-7 7-7-7" />
-              </svg>
-            </button>
-            {open && (
-              <div className="tool-body">
-                <Component publicKey={publicKey} />
-              </div>
-            )}
-          </div>
-        );
-      })}
+                <div className="tool-txt">
+                  <div className="tool-num">
+                    {String(number).padStart(2, "0")}
+                  </div>
+                  <div className="tool-ttl">{title}</div>
+                  <div className="tool-sub">{subtitle}</div>
+                </div>
+                <svg
+                  className="tool-chev"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+              {open && (
+                <div className="tool-body">
+                  <Component publicKey={publicKey} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

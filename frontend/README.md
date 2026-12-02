@@ -20,6 +20,7 @@ Monitor's price and liquidity snapshots.
 ```
 app/                      Next.js App Router — all routes static ( output: "export" )
 app/(app)/                The app pages ( /, /sign, /terminal, /ecosystem ): wallet + protocol providers
+app/(app)/(tabs)/         The app's tabs, one page each ( / and /trade, /vault, /monitor, /admin ): one shared shell
 public/_headers           Response headers for the static pages and files
 functions/worker.ts       Worker entrypoint — routes /api/* and /mcp
 functions/api/            Handlers (plain async (req, env) => Response)
@@ -34,7 +35,7 @@ functions tsconfig instead).
 
 ## Pages, load time and what crawlers read
 
-**Two kinds of page.** The app pages (`app/(app)/`: the home page, `/sign`,
+**Two kinds of page.** The app pages (`app/(app)/`: the tabs, `/sign`,
 `/terminal`, `/ecosystem`) need an account, so their layout mounts the wallet
 and protocol providers, which restore a session, read the chain and poll it.
 Everything else (`/whitepaper`, `/integrate`, the sign-in landing page, the
@@ -47,9 +48,16 @@ imports it for values at the top of a module: `app/lib/sdk.ts` exports
 `holders.ts`) await it inside the functions that use it, so a page hydrates
 first and the SDK arrives as its own chunk. Types come from
 `import type * as StellarSdk`. The wallet kit is fetched when there is a
-wallet session to restore or the visitor asks to connect, and the Vault,
-Monitor and Admin panels when their tab is first opened
-(`app/components/HomeApp.tsx`).
+wallet session to restore or the visitor asks to connect. The tabs are
+pages (`app/(app)/(tabs)/`): the home page and `/trade` are the Trade tab,
+and `/vault`, `/monitor` and `/admin` are fetched when first opened, or when
+the pointer reaches their link (`app/components/AppShell.tsx`).
+
+**One width.** Every page sits in the same frame as the terminal, 1400px
+wide (`--frame-max` and `.frame` in `app/globals.css`). On a wide screen the
+tabs spread into columns (the swap beside the price, Monitor's cards two by
+two) and the whitepaper and integrate pages keep a reading width with their
+contents beside the text.
 
 **What a search engine or an assistant reads.**
 

@@ -1,19 +1,20 @@
 /**
- * Home. The app (components/HomeApp.tsx, a client component) with the written
- * part of the page (components/About.tsx, a server component) passed into it,
- * and the structured data that describes both.
+ * Home: the Trade tab (components/TradePanel.tsx, a client component) inside
+ * the app's shell (app/(app)/(tabs)/layout.tsx), the written part of the page
+ * (components/About.tsx, a server component), and the structured data that
+ * describes both. /trade/ shows the same page (trade/page.tsx).
  *
  * House style: no em-dashes. Use commas or periods.
  */
 
 import type { Metadata } from "next";
-import About from "../components/About";
-import HomeApp from "../components/HomeApp";
-import JsonLd from "../components/JsonLd";
-import { FAQS } from "../lib/faq";
-import { ORG_ID, SITE_ID, graph, organization, website } from "../lib/schema";
-import { pageMetadata } from "../lib/seo";
-import { HOME_DESCRIPTION, HOME_TITLE, OG_IMAGE, PROTOCOL_NAME, SITE_URL } from "../lib/site";
+import About from "../../components/About";
+import JsonLd from "../../components/JsonLd";
+import TradePanel from "../../components/TradePanel";
+import { FAQS } from "../../lib/faq";
+import { ORG_ID, SITE_ID, graph, organization, website } from "../../lib/schema";
+import { pageMetadata } from "../../lib/seo";
+import { HOME_DESCRIPTION, HOME_TITLE, OG_IMAGE, PROTOCOL_NAME, SITE_URL } from "../../lib/site";
 
 export const metadata: Metadata = pageMetadata({ title: HOME_TITLE, description: HOME_DESCRIPTION, path: "/" });
 
@@ -57,9 +58,8 @@ export default function HomePage() {
   return (
     <>
       <JsonLd data={structuredData} />
-      <HomeApp>
-        <About />
-      </HomeApp>
+      <TradePanel />
+      <About />
     </>
   );
 }

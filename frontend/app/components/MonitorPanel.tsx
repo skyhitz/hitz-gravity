@@ -1,12 +1,17 @@
 "use client";
 
 /**
- * MonitorPanel — everything on the Monitor tab: the holder ecosystem, price,
- * liquidity, traction, the protocol's numbers and the registry.
+ * MonitorPanel: everything on the Monitor tab (/monitor/): the holder
+ * ecosystem, price, liquidity, traction, the protocol's numbers and the
+ * registry.
  *
- * Its own file so the home page can load it when the tab is first opened
- * (components/HomeApp.tsx). None of it is needed to trade, and it carries the
- * charts and the 3D scene's data code.
+ * One column on a phone. On a wide screen the stage, traction, the numbers
+ * and the registry run the full width, and price and liquidity, then the
+ * account's orbit and the inspector, sit side by side (globals.css,
+ * .monitor-layout).
+ *
+ * Its own page, so none of it, charts and the 3D scene's data code included,
+ * loads with the Trade tab.
  */
 
 import HolderEcosystem from "./ecosystem/HolderEcosystem";
@@ -20,23 +25,25 @@ import AccountInspector from "./AccountInspector";
 
 export default function MonitorPanel() {
   return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "1fr",
-        gap: 16,
-      }}
-    >
-      <HolderEcosystem />
+    <div className="monitor-layout">
+      <div className="span-all">
+        <HolderEcosystem />
+      </div>
       <HitzPriceCard />
       <LiquidityCard />
-      <TractionCard />
-      <MonitorStatCards />
+      <div className="span-all">
+        <TractionCard />
+      </div>
+      <div className="span-all">
+        <MonitorStatCards />
+      </div>
       <AccountPulse />
-      <RegistryCardPair />
       <div className="side-card">
         <h4>Inspect Account</h4>
         <AccountInspector />
+      </div>
+      <div className="span-all">
+        <RegistryCardPair />
       </div>
     </div>
   );

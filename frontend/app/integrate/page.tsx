@@ -137,12 +137,21 @@ const MCP_JSON = `{
   }
 }`;
 
+/** The sections below, for the list beside them on a wide screen. */
+const CONTENTS: [id: string, title: string][] = [
+  ["mcp", "The MCP server"],
+  ["api", "The HTTP API"],
+  ["rules", "What to know"],
+  ["contract", "Directly on the contract"],
+  ["more", "Everything else"],
+];
+
 export default function IntegratePage() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <JsonLd data={structuredData} />
       <nav className="sticky top-0 z-10 border-b border-border bg-background/80 backdrop-blur-md">
-        <div className="max-w-3xl mx-auto px-6 h-12 flex items-center justify-between">
+        <div className="frame h-12 flex items-center justify-between">
           <Link href="/" className="text-muted text-sm hover:text-foreground transition-colors flex items-center gap-2">
             ← Home
           </Link>
@@ -154,7 +163,8 @@ export default function IntegratePage() {
         </div>
       </nav>
 
-      <main className="max-w-3xl mx-auto px-6 py-14 space-y-16">
+      {/* On a wide screen the sections are listed beside the text (globals.css, .doc-grid). */}
+      <main className="frame py-14 doc-grid">
         <header className="space-y-5">
           <p className="text-accent text-sm font-medium tracking-widest uppercase">Integrate</p>
           <h1 className="text-4xl font-bold tracking-tight leading-tight">Trade HITZ from code</h1>
@@ -166,151 +176,167 @@ export default function IntegratePage() {
           <LiveVault />
         </header>
 
-        <Section id="mcp" eyebrow="For AI agents" title="The MCP server">
-          <p>
-            Add the vault to any MCP client as a remote server. No key, no install. Ask your agent things like
-            &ldquo;how much HITZ do I get for 50 XLM?&rdquo; or &ldquo;build a swap of 20 USDC into HITZ for my
-            account&rdquo;.
-          </p>
-          <CopyBlock code={MCP} label="Server URL (Streamable HTTP)" />
-          <div className="space-y-3">
-            <p>
-              <strong className="text-foreground font-medium">Claude</strong>: Settings, Connectors, Add custom connector, then
-              paste the URL.
-            </p>
-            <CopyBlock code={CLAUDE_CODE} label="Claude Code" />
-            <CopyBlock code={MCP_JSON} label="Cursor and similar clients (mcp.json)" />
-          </div>
-          <dl className="grid gap-2">
-            {TOOLS.map(([name, what]) => (
-              <div key={name} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
-                <dt className="font-mono text-[13px] text-accent sm:w-44 shrink-0">{name}</dt>
-                <dd className="text-sm">{what}</dd>
-              </div>
-            ))}
-          </dl>
-          <Note>
-            The agent never holds your key. <span className="font-mono">build_swap</span> returns the transaction and a link to{" "}
-            <span className="font-mono">skyhitz.io/sign</span>, where you check what it does and sign it with your own wallet.
-          </Note>
-        </Section>
-
-        <Section id="api" eyebrow="For bots and apps" title="The HTTP API">
-          <p>
-            JSON over HTTPS at <span className="font-mono text-foreground">{API}</span>, open to any origin. Amounts are decimal
-            strings in token units (7 decimals), with the raw integer alongside. The full description is in{" "}
-            <a className="text-accent hover:underline" href={`${API}/openapi.json`}>
-              openapi.json
-            </a>
-            .
-          </p>
-          <div className="grid gap-2">
-            {ENDPOINTS.map(([route, what]) => (
-              <div key={route} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
-                <span className="font-mono text-[12px] text-foreground sm:w-72 shrink-0 break-all">{route}</span>
-                <span className="text-sm">{what}</span>
-              </div>
-            ))}
-          </div>
-          <CopyBlock code={CURL_QUOTE} label="Quote" />
-          <CopyBlock code={CURL_SWAP} label="Build a swap" />
-          <CopyBlock code={JS_FLOW} label="Build, sign and submit (JavaScript)" />
-          <p>
-            Errors come back as <span className="font-mono text-foreground">{"{error, code}"}</span> with a matching HTTP
-            status: <Code>insufficient_balance</Code>, <Code>no_trustline</Code>, <Code>slippage</Code>,{" "}
-            <Code>trade_too_small</Code>, <Code>account_not_found</Code>. A <Code>409 restore_required</Code>{" "}
-            means the account&apos;s contract data was archived after a long idle time: sign and submit the{" "}
-            <Code>restore_xdr</Code> it carries, then build again.
-          </p>
-        </Section>
-
-        <Section id="rules" eyebrow="Before you trade" title="What to know">
-          <ul className="space-y-3 list-none pl-0">
-            <Rule title="The fee">
-              1% per hop while the vault is calm. A trade that moves one pool&apos;s price away from the other pays more, up to
-              10%, and the fee eases back over the next couple of hours. XLM to USDC is two hops through HITZ. Quotes show each
-              hop&apos;s fee.
-            </Rule>
-            <Rule title="The Event Horizon">
-              An account holding more HITZ than the Event Horizon (shown above) is vaulted: it can still receive HITZ and sell
-              it back into the vault, but can&apos;t send it anywhere else. Quotes and builds warn before a trade does that.
-            </Rule>
-            <Rule title="Trustlines">
-              To receive USDC an account needs a USDC trustline. HITZ needs none.
-            </Rule>
-            <Rule title="Arbitrage">
-              The vault has no oracle: when XLM moves against USDC elsewhere, the vault&apos;s rate between them lags, and
-              closing that gap is the trade. The price gap above is that difference now. The{" "}
-              <a className="text-accent hover:underline" href={`${GUIDE}#arbitrage`}>
-                arbitrage section
-              </a>{" "}
-              of the contract guide shows how to size it. Skyhitz runs this trade itself with a{" "}
-              <a className="text-accent hover:underline" href="https://docs.skyhitz.io/vault/arbitrage-bot">
-                public bot
-              </a>{" "}
-              (its trades: <a className="text-accent hover:underline" href={`${API}/bot`}>/api/v1/bot</a>), and you can run
-              the same code with your own account.
-            </Rule>
-          </ul>
-        </Section>
-
-        <Section id="contract" eyebrow="Without the API" title="Directly on the contract">
-          <p>
-            One call does a trade: <span className="font-mono text-foreground">swap(from, to, token_in, token_out, amount_in, min_out)</span>.
-            Quote it with <span className="font-mono text-foreground">quote</span>, read the pools with{" "}
-            <span className="font-mono text-foreground">pools</span>. The{" "}
-            <a className="text-accent hover:underline" href={GUIDE}>
-              integration guide
-            </a>{" "}
-            covers the fee math, events, calling from another contract, and arbitrage sizing.
-          </p>
-          <div className="grid gap-2">
-            {ADDRESSES.map(([name, address]) => (
-              <div key={name} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
-                <span className="text-sm sm:w-56 shrink-0">{name}</span>
-                <a
-                  className="font-mono text-[12px] text-foreground break-all hover:text-accent"
-                  href={`https://stellar.expert/explorer/public/contract/${address}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {address}
+        <nav aria-label="On this page" className="doc-toc hidden lg:block">
+          <p className="text-xs text-muted uppercase tracking-widest mb-3">On this page</p>
+          <ol className="space-y-1.5 text-sm">
+            {CONTENTS.map(([id, title]) => (
+              <li key={id}>
+                <a href={`#${id}`} className="text-muted hover:text-foreground transition-colors">
+                  {title}
                 </a>
-              </div>
+              </li>
             ))}
-          </div>
-        </Section>
+          </ol>
+        </nav>
 
-        <Section id="more" eyebrow="Machine-readable" title="Everything else">
-          <ul className="space-y-2 list-none pl-0 text-sm">
-            <li>
-              <a className="text-accent hover:underline" href="/llms.txt">llms.txt</a>: the project in one page, for language models.
-            </li>
-            <li>
-              <a className="text-accent hover:underline" href={`${API}/openapi.json`}>openapi.json</a>: the API, for tools and
-              agent frameworks.
-            </li>
-            <li>
-              <a className="text-accent hover:underline" href="/.well-known/stellar.toml">stellar.toml</a>: the token&apos;s
-              Stellar metadata.
-            </li>
-            <li>
-              <a className="text-accent hover:underline" href="https://docs.skyhitz.io">docs.skyhitz.io</a>: whitepaper, security
-              review, contract guide.
-            </li>
-            <li>
-              <a className="text-accent hover:underline" href="https://github.com/skyhitz/hitz-gravity">GitHub</a>: the contracts,
-              this site, the API and the MCP server.
-            </li>
-          </ul>
-          <p className="text-xs text-muted-soft">
-            Trading is at your own risk. Read the{" "}
-            <a className="hover:underline" href="https://docs.skyhitz.io/legal">
-              legal disclosure
-            </a>
-            .
-          </p>
-        </Section>
+        <div className="space-y-16">
+
+          <Section id="mcp" eyebrow="For AI agents" title="The MCP server">
+            <p>
+              Add the vault to any MCP client as a remote server. No key, no install. Ask your agent things like
+              &ldquo;how much HITZ do I get for 50 XLM?&rdquo; or &ldquo;build a swap of 20 USDC into HITZ for my
+              account&rdquo;.
+            </p>
+            <CopyBlock code={MCP} label="Server URL (Streamable HTTP)" />
+            <div className="space-y-3">
+              <p>
+                <strong className="text-foreground font-medium">Claude</strong>: Settings, Connectors, Add custom connector, then
+                paste the URL.
+              </p>
+              <CopyBlock code={CLAUDE_CODE} label="Claude Code" />
+              <CopyBlock code={MCP_JSON} label="Cursor and similar clients (mcp.json)" />
+            </div>
+            <dl className="grid gap-2">
+              {TOOLS.map(([name, what]) => (
+                <div key={name} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
+                  <dt className="font-mono text-[13px] text-accent sm:w-44 shrink-0">{name}</dt>
+                  <dd className="text-sm">{what}</dd>
+                </div>
+              ))}
+            </dl>
+            <Note>
+              The agent never holds your key. <span className="font-mono">build_swap</span> returns the transaction and a link to{" "}
+              <span className="font-mono">skyhitz.io/sign</span>, where you check what it does and sign it with your own wallet.
+            </Note>
+          </Section>
+
+          <Section id="api" eyebrow="For bots and apps" title="The HTTP API">
+            <p>
+              JSON over HTTPS at <span className="font-mono text-foreground">{API}</span>, open to any origin. Amounts are decimal
+              strings in token units (7 decimals), with the raw integer alongside. The full description is in{" "}
+              <a className="text-accent hover:underline" href={`${API}/openapi.json`}>
+                openapi.json
+              </a>
+              .
+            </p>
+            <div className="grid gap-2">
+              {ENDPOINTS.map(([route, what]) => (
+                <div key={route} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
+                  <span className="font-mono text-[12px] text-foreground sm:w-72 shrink-0 break-all">{route}</span>
+                  <span className="text-sm">{what}</span>
+                </div>
+              ))}
+            </div>
+            <CopyBlock code={CURL_QUOTE} label="Quote" />
+            <CopyBlock code={CURL_SWAP} label="Build a swap" />
+            <CopyBlock code={JS_FLOW} label="Build, sign and submit (JavaScript)" />
+            <p>
+              Errors come back as <span className="font-mono text-foreground">{"{error, code}"}</span> with a matching HTTP
+              status: <Code>insufficient_balance</Code>, <Code>no_trustline</Code>, <Code>slippage</Code>,{" "}
+              <Code>trade_too_small</Code>, <Code>account_not_found</Code>. A <Code>409 restore_required</Code>{" "}
+              means the account&apos;s contract data was archived after a long idle time: sign and submit the{" "}
+              <Code>restore_xdr</Code> it carries, then build again.
+            </p>
+          </Section>
+
+          <Section id="rules" eyebrow="Before you trade" title="What to know">
+            <ul className="space-y-3 list-none pl-0">
+              <Rule title="The fee">
+                1% per hop while the vault is calm. A trade that moves one pool&apos;s price away from the other pays more, up to
+                10%, and the fee eases back over the next couple of hours. XLM to USDC is two hops through HITZ. Quotes show each
+                hop&apos;s fee.
+              </Rule>
+              <Rule title="The Event Horizon">
+                An account holding more HITZ than the Event Horizon (shown above) is vaulted: it can still receive HITZ and sell
+                it back into the vault, but can&apos;t send it anywhere else. Quotes and builds warn before a trade does that.
+              </Rule>
+              <Rule title="Trustlines">
+                To receive USDC an account needs a USDC trustline. HITZ needs none.
+              </Rule>
+              <Rule title="Arbitrage">
+                The vault has no oracle: when XLM moves against USDC elsewhere, the vault&apos;s rate between them lags, and
+                closing that gap is the trade. The price gap above is that difference now. The{" "}
+                <a className="text-accent hover:underline" href={`${GUIDE}#arbitrage`}>
+                  arbitrage section
+                </a>{" "}
+                of the contract guide shows how to size it. Skyhitz runs this trade itself with a{" "}
+                <a className="text-accent hover:underline" href="https://docs.skyhitz.io/vault/arbitrage-bot">
+                  public bot
+                </a>{" "}
+                (its trades: <a className="text-accent hover:underline" href={`${API}/bot`}>/api/v1/bot</a>), and you can run
+                the same code with your own account.
+              </Rule>
+            </ul>
+          </Section>
+
+          <Section id="contract" eyebrow="Without the API" title="Directly on the contract">
+            <p>
+              One call does a trade: <span className="font-mono text-foreground">swap(from, to, token_in, token_out, amount_in, min_out)</span>.
+              Quote it with <span className="font-mono text-foreground">quote</span>, read the pools with{" "}
+              <span className="font-mono text-foreground">pools</span>. The{" "}
+              <a className="text-accent hover:underline" href={GUIDE}>
+                integration guide
+              </a>{" "}
+              covers the fee math, events, calling from another contract, and arbitrage sizing.
+            </p>
+            <div className="grid gap-2">
+              {ADDRESSES.map(([name, address]) => (
+                <div key={name} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
+                  <span className="text-sm sm:w-56 shrink-0">{name}</span>
+                  <a
+                    className="font-mono text-[12px] text-foreground break-all hover:text-accent"
+                    href={`https://stellar.expert/explorer/public/contract/${address}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {address}
+                  </a>
+                </div>
+              ))}
+            </div>
+          </Section>
+
+          <Section id="more" eyebrow="Machine-readable" title="Everything else">
+            <ul className="space-y-2 list-none pl-0 text-sm">
+              <li>
+                <a className="text-accent hover:underline" href="/llms.txt">llms.txt</a>: the project in one page, for language models.
+              </li>
+              <li>
+                <a className="text-accent hover:underline" href={`${API}/openapi.json`}>openapi.json</a>: the API, for tools and
+                agent frameworks.
+              </li>
+              <li>
+                <a className="text-accent hover:underline" href="/.well-known/stellar.toml">stellar.toml</a>: the token&apos;s
+                Stellar metadata.
+              </li>
+              <li>
+                <a className="text-accent hover:underline" href="https://docs.skyhitz.io">docs.skyhitz.io</a>: whitepaper, security
+                review, contract guide.
+              </li>
+              <li>
+                <a className="text-accent hover:underline" href="https://github.com/skyhitz/hitz-gravity">GitHub</a>: the contracts,
+                this site, the API and the MCP server.
+              </li>
+            </ul>
+            <p className="text-xs text-muted-soft">
+              Trading is at your own risk. Read the{" "}
+              <a className="hover:underline" href="https://docs.skyhitz.io/legal">
+                legal disclosure
+              </a>
+              .
+            </p>
+          </Section>
+        </div>
       </main>
     </div>
   );

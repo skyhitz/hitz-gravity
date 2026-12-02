@@ -67,7 +67,7 @@ export default function TerminalApp() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <nav className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-md">
-        <div className="max-w-[1400px] mx-auto px-4 h-12 flex items-center justify-between gap-3">
+        <div className="frame h-12 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Link href="/" className="text-muted text-sm hover:text-foreground">
               ←
@@ -97,10 +97,10 @@ export default function TerminalApp() {
             <WalletButton />
           </div>
         </div>
-        {error ? <p className="max-w-[1400px] mx-auto px-4 pb-2 text-xs text-red">{error}</p> : null}
+        {error ? <p className="frame pb-2 text-xs text-red">{error}</p> : null}
       </nav>
 
-      <main className="max-w-[1400px] mx-auto px-4 py-6 space-y-6">
+      <main className="frame py-6 space-y-6">
         <header className="space-y-1">
           <h1 className="text-lg font-semibold tracking-tight">HITZ Terminal: live XLM market, leverage and on-chain flow data</h1>
           <p className="text-xs text-muted max-w-3xl leading-relaxed">

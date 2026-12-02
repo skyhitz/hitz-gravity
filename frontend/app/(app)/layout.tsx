@@ -1,6 +1,7 @@
 /**
- * Layout of the app pages: the home page (trade, vault, monitor), /sign,
- * /terminal and /ecosystem. A route group, so the URLs are unchanged.
+ * Layout of the app pages: the tabs (home and /trade, /vault, /monitor,
+ * /admin, which share their own layout in (tabs)/), /sign, /terminal and
+ * /ecosystem. A route group, so the URLs are unchanged.
  *
  * These are the pages that need an account: they get the wallet and protocol
  * providers, which restore a session, read the chain and poll it. The pages
