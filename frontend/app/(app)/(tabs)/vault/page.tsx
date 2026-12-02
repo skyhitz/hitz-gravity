@@ -1,7 +1,8 @@
 /**
  * /vault/: the Vault tab, the connected account's own gravity. A vaulted
  * account gets the sell-to-release card, a free one the safe-orbit message
- * and the send card (components/VaultPanel.tsx).
+ * and the send card, and a visitor with no account a way to connect
+ * (components/VaultPanel.tsx).
  *
  * What it shows depends on the wallet, so it stays out of the search index.
  *
