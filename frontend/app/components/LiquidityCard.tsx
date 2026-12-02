@@ -18,7 +18,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { fetchLiquidity, type LiquiditySnapshot } from "../lib/liquidity";
+import { fetchLiquidity, type LiquiditySnapshot, type VolumeWindow } from "../lib/liquidity";
 import { fmtCompact, fmtMoney, fmtPct, fmtUsd } from "../lib/price";
 import { useVaultPools } from "../lib/useVaultPools";
 import { knownToken } from "../lib/tokens";
@@ -129,6 +129,19 @@ function depthUsd(states: PoolState[], asset: string, assetUsd: number, move: nu
   const amount = Number(hi) / UNIT;
   // A buy spends the asset; a sale spends HITZ, valued at the pool's spot.
   return buy ? amount * assetUsd : amount * price0 * assetUsd;
+}
+
+/** One volume window: USD through the pools, the hops, and the fees they left behind. */
+function VolumeStat({ label, w }: { label: string; w: VolumeWindow }) {
+  return (
+    <div>
+      <div className="k">{label}</div>
+      <div className="v">{fmtMoney(w.usd)}</div>
+      <div className="s">
+        {w.trades.toLocaleString()} hop{w.trades === 1 ? "" : "s"} · {fmtMoney(w.feesUsd)} fees
+      </div>
+    </div>
+  );
 }
 
 export default function LiquidityCard() {
@@ -277,21 +290,9 @@ export default function LiquidityCard() {
           )}
 
           <div className="mcard-stats">
-            {(
-              [
-                ["24h volume", data.volume.h24],
-                ["7d volume", data.volume.d7],
-                ["30d volume", data.volume.d30],
-              ] as const
-            ).map(([k, w]) => (
-              <div key={k}>
-                <div className="k">{k}</div>
-                <div className="v">{fmtMoney(w.usd)}</div>
-                <div className="s">
-                  {w.trades.toLocaleString()} hop{w.trades === 1 ? "" : "s"} · {fmtMoney(w.feesUsd)} fees
-                </div>
-              </div>
-            ))}
+            <VolumeStat label="24h volume" w={data.volume.h24} />
+            <VolumeStat label="7d volume" w={data.volume.d7} />
+            <VolumeStat label="30d volume" w={data.volume.d30} />
             <div>
               <div className="k">Fee now</div>
               <div className="v">
@@ -320,6 +321,7 @@ export default function LiquidityCard() {
               <div className="v">{fmtCompact(data.totals.hitzInPools)}</div>
               <div className="s">{((data.totals.hitzInPools / MAX_SUPPLY) * 100).toFixed(1)}% of 100M supply</div>
             </div>
+            {data.volume.all && <VolumeStat label="Total volume" w={data.volume.all} />}
           </div>
 
           <div className="mcard-scroll">

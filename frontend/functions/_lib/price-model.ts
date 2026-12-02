@@ -337,7 +337,13 @@ export interface LiquiditySnapshot {
     depthUp2Usd: number;
     depthDown2Usd: number;
   };
-  volume: { h24: VolumeWindow; d7: VolumeWindow; d30: VolumeWindow };
+  volume: {
+    h24: VolumeWindow;
+    d7: VolumeWindow;
+    d30: VolumeWindow;
+    /** Every swap since the pools' first event. Absent from snapshots built before it was added. */
+    all?: VolumeWindow;
+  };
   /** [hour (unix seconds), TVL in USD], hourly over the window. */
   history: [number, number][];
 }

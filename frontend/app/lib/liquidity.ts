@@ -9,10 +9,10 @@
  * computed in the card from the vault itself.
  */
 
-import type { LiquiditySnapshot, PoolLiquidity } from "../../functions/_lib/price-model";
+import type { LiquiditySnapshot, PoolLiquidity, VolumeWindow } from "../../functions/_lib/price-model";
 import { fetchSnapshot } from "./api";
 
-export type { LiquiditySnapshot, PoolLiquidity };
+export type { LiquiditySnapshot, PoolLiquidity, VolumeWindow };
 
 /** Resolves null while the snapshot is still being indexed. */
 export function fetchLiquidity(): Promise<LiquiditySnapshot | null> {
