@@ -1,20 +1,23 @@
 // The liquidity snapshot's volume windows (functions/_lib/price-model.ts):
 // 24h, 7d and 30d, and the all-time total behind the card's "Total volume",
-// with the history the rebuild loads for it (functions/_lib/pool-history.ts).
+// with the daily stored figure it builds on (functions/_lib/pool-history.ts).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadLiquidityInputs } from "../functions/_lib/pool-history.ts";
-import { hourOf, summarizeLiquidity } from "../functions/_lib/price-model.ts";
+import { firstReserveTs, volumeCarry } from "../functions/_lib/pool-history.ts";
+import { hourOf, summarizeLiquidity, swapVolumeBefore } from "../functions/_lib/price-model.ts";
 import { testDb } from "./helpers/d1.mjs";
 
 const U = 10_000_000n; // one whole token, 7 decimals
 const DAY = 86_400;
 const NOW = 1_796_227_200 + 1_800; // Dec 2, 2026, 16:30 UTC
 const FROM_HOUR = hourOf(NOW - 30 * DAY);
+/** Where the rebuild starts reading: the UTC midnight at or before the 30-day window. */
+const CUTOFF = Math.floor(FROM_HOUR / DAY) * DAY;
 
 // A USD-quoted AMM pool with a fixed 0.3% fee, so every fee is exact.
 const AMM = { address: "CAMM", hitzIndex: 0, quoteKind: "usd", quoteId: null, label: "HITZ/USDC" };
+const FEES = new Map([["CAMM", 30]]);
 
 const point = (n, ts, hitz, quote) => ({ pool: "CAMM", ts, eventId: String(n).padStart(10, "0"), hitz: hitz * U, quote: quote * U });
 
@@ -27,7 +30,7 @@ const HISTORY = [
   point(5, NOW - 3_600, 1_094_200n, 11_070n), // swap: 20 USDC in
 ];
 
-function summarize(reserves, seedReserves = new Map()) {
+function summarize(reserves, seedReserves = new Map(), allBefore = undefined) {
   return summarizeLiquidity({
     pools: [AMM],
     fromHour: FROM_HOUR,
@@ -36,11 +39,15 @@ function summarize(reserves, seedReserves = new Map()) {
     seedReserves,
     quotes: new Map(),
     seedQuotes: new Map(),
-    feeBps: new Map([["CAMM", 30]]),
+    feeBps: FEES,
     dislocation: new Map(),
     asOf: new Date(NOW * 1000).toISOString(),
+    allBefore,
   });
 }
+
+const carryOf = (reserves, before) =>
+  swapVolumeBefore({ pools: [AMM], reserves, seedReserves: new Map(), quotes: new Map(), seedQuotes: new Map(), feeBps: FEES, before });
 
 test("total volume counts every swap; the windows count recent ones", () => {
   const { volume } = summarize(HISTORY);
@@ -67,75 +74,105 @@ test("history from before the window changes nothing but the total", () => {
   assert.equal(windowOnly.volume.all.trades, 2);
 });
 
-// ─── What the rebuild loads ──────────────────────────────────────────────────
+test("the stored volume before the history adds into the total", () => {
+  const carry = carryOf(HISTORY, CUTOFF);
+  assert.equal(carry.trades, 1);
+  assert.equal(carry.usd, 100);
+  assert.equal(carry.feesUsd.toFixed(4), "0.3000");
 
-// An XLM-quoted vault pool, so the XLM price series shows where loading starts.
+  // What a rebuild loads: from the cutoff on, seeded with the state before it.
+  const { volume } = summarize(
+    HISTORY.filter((r) => r.ts >= CUTOFF),
+    new Map([["CAMM", { hitz: 991_000n * U, quote: 10_100n * U }]]),
+    carry
+  );
+  assert.deepEqual(volume.all, { usd: 170, trades: 3, feesUsd: 0.51 });
+});
+
+test("a swap at the cutoff counts once", () => {
+  const atCutoff = [
+    point(1, CUTOFF - 5 * DAY, 1_000_000n, 10_000n), // seed
+    point(2, CUTOFF, 991_000n, 10_100n), // swap at the cutoff: 100 USDC in
+    point(3, CUTOFF + DAY, 996_000n, 10_050n), // swap: 50 USDC out
+  ];
+  const carry = carryOf(atCutoff, CUTOFF);
+  assert.equal(carry.trades, 0);
+
+  const { volume } = summarize(
+    atCutoff.filter((r) => r.ts >= CUTOFF),
+    new Map([["CAMM", { hitz: 1_000_000n * U, quote: 10_000n * U }]]),
+    carry
+  );
+  assert.equal(volume.all.trades, 2);
+  assert.equal(volume.all.usd, 150);
+});
+
+// ─── The daily stored figure ─────────────────────────────────────────────────
+
+// An XLM-quoted vault pool: its swaps are valued with the XLM price of their hour.
 const XLM_POOL = { address: "CVAULT:CXLM", hitzIndex: 0, quoteKind: "native", quoteId: "XLM", label: "HITZ/XLM" };
+const USDC_POOL = { address: "CVAULT:CUSDC", hitzIndex: 0, quoteKind: "usd", quoteId: null, label: "HITZ/USDC" };
 const QUOTES_FROM = hourOf(NOW - 41 * DAY);
 /** The fixture's XLM price for an hour: a little higher every hour, so each hour is identifiable. */
 const xlmUsd = (hour) => 0.1 + (hour - QUOTES_FROM) / 3_600 / 1e6;
 
+function addReserve(db, pool, n, ts, hitz, quote) {
+  db.raw
+    .prepare("INSERT INTO pool_reserves (pool, event_id, ts, hitz, quote) VALUES (?, ?, ?, ?, ?)")
+    .run(pool, String(n).padStart(10, "0"), ts, String(hitz * U), String(quote * U));
+}
+
 function vaultDb({ reserves = [], others = [] } = {}) {
   const db = testDb();
-  const insert = db.raw.prepare("INSERT INTO pool_reserves (pool, event_id, ts, hitz, quote) VALUES (?, ?, ?, ?, ?)");
-  for (const [pool, n, ts, hitz, quote] of [...reserves.map((r) => ["CVAULT:CXLM", ...r]), ...others]) {
-    insert.run(pool, String(n).padStart(10, "0"), ts, String(hitz * U), String(quote * U));
-  }
+  for (const r of reserves) addReserve(db, "CVAULT:CXLM", ...r);
+  for (const r of others) addReserve(db, ...r);
   const quote = db.raw.prepare("INSERT INTO quote_prices (quote, hour, usd) VALUES ('XLM', ?, ?)");
   for (let h = QUOTES_FROM; h <= hourOf(NOW); h += 3_600) quote.run(h, xlmUsd(h));
   return db;
 }
 
-test("the liquidity inputs reach back to the pools' first event", async () => {
+const XLM_SEED_AND_SWAP = [
+  [1, NOW - 40 * DAY, 1_000_000n, 100_000n], // seed
+  [2, NOW - 35 * DAY, 991_000n, 101_000n], // swap: 1,000 XLM in
+];
+
+test("the carry adds up the pools' swaps before the cutoff, from their first event", async () => {
+  const db = vaultDb({ reserves: [...XLM_SEED_AND_SWAP, [3, NOW - DAY, 992_000n, 100_900n]] }); // the last: after the cutoff
+  const carry = await volumeCarry(db, [XLM_POOL], CUTOFF, new Map());
+
+  assert.equal(carry.trades, 1);
+  assert.equal(carry.usd, 1_000 * xlmUsd(hourOf(NOW - 35 * DAY)));
+});
+
+test("the stored carry holds for the day and catches late events the next", async () => {
+  const db = vaultDb({ reserves: XLM_SEED_AND_SWAP });
+  assert.equal((await volumeCarry(db, [XLM_POOL], CUTOFF, new Map())).trades, 1);
+
+  addReserve(db, "CVAULT:CXLM", 3, NOW - 34 * DAY, 990_000n, 101_100n); // an older swap, indexed late
+  assert.equal((await volumeCarry(db, [XLM_POOL], CUTOFF, new Map())).trades, 1);
+  assert.equal((await volumeCarry(db, [XLM_POOL], CUTOFF + DAY, new Map())).trades, 2);
+});
+
+test("a different pool set recomputes the carry", async () => {
   const db = vaultDb({
-    reserves: [
-      [1, NOW - 40 * DAY, 1_000_000n, 100_000n], // seed
-      [2, NOW - 35 * DAY, 991_000n, 101_000n], // swap: 1,000 XLM in
+    reserves: XLM_SEED_AND_SWAP,
+    others: [
+      ["CVAULT:CUSDC", 1, NOW - 40 * DAY, 1_000_000n, 10_000n], // seed
+      ["CVAULT:CUSDC", 2, NOW - 36 * DAY, 990_000n, 10_101n], // swap: 101 USDC in
     ],
   });
-  const inputs = await loadLiquidityInputs(db, [XLM_POOL], FROM_HOUR);
-
-  assert.deepEqual(
-    inputs.reserves.map((r) => r.ts),
-    [NOW - 40 * DAY, NOW - 35 * DAY]
-  );
-  assert.equal(inputs.seedReserves.size, 0);
-  const start = hourOf(NOW - 40 * DAY);
-  assert.equal(inputs.quotes.get("XLM")[0][0], start);
-  assert.equal(inputs.seedQuotes.get("XLM"), xlmUsd(start - 3_600));
-
-  const { volume } = summarizeLiquidity({
-    pools: [XLM_POOL],
-    fromHour: FROM_HOUR,
-    nowTs: NOW,
-    ...inputs,
-    feeBps: new Map(),
-    dislocation: new Map(),
-    asOf: new Date(NOW * 1000).toISOString(),
-  });
-  assert.equal(volume.all.trades, 1);
-  assert.equal(volume.all.usd, Number((1_000 * xlmUsd(hourOf(NOW - 35 * DAY))).toFixed(2)));
-  assert.equal(volume.d30.trades, 0);
+  assert.equal((await volumeCarry(db, [XLM_POOL], CUTOFF, new Map())).trades, 1);
+  assert.equal((await volumeCarry(db, [XLM_POOL, USDC_POOL], CUTOFF, new Map())).trades, 2);
 });
 
-test("another pool's older events don't move the start", async () => {
+test("pools with no events yet carry nothing", async () => {
+  assert.deepEqual(await volumeCarry(vaultDb(), [XLM_POOL], CUTOFF, new Map()), { usd: 0, trades: 0, feesUsd: 0 });
+});
+
+test("another pool's older events don't move the first event", async () => {
   const db = vaultDb({
-    reserves: [[1, NOW - 40 * DAY, 1_000_000n, 100_000n]],
+    reserves: XLM_SEED_AND_SWAP,
     others: [["COLDAMM", 1, NOW - 400 * DAY, 5_000_000n, 900_000n]], // an Aquarius-era pool, inactive
   });
-  const inputs = await loadLiquidityInputs(db, [XLM_POOL], FROM_HOUR);
-
-  assert.equal(inputs.quotes.get("XLM")[0][0], hourOf(NOW - 40 * DAY));
-  assert.deepEqual(
-    inputs.reserves.map((r) => r.pool),
-    ["CVAULT:CXLM"]
-  );
-});
-
-test("pools with no events yet load from the window start", async () => {
-  const inputs = await loadLiquidityInputs(vaultDb(), [XLM_POOL], FROM_HOUR);
-
-  assert.deepEqual(inputs.reserves, []);
-  assert.equal(inputs.quotes.get("XLM")[0][0], FROM_HOUR);
-  assert.equal(inputs.seedQuotes.get("XLM"), xlmUsd(FROM_HOUR - 3_600));
+  assert.equal(await firstReserveTs(db, [XLM_POOL]), NOW - 40 * DAY);
 });

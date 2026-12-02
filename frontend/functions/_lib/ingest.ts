@@ -39,7 +39,7 @@ import {
   type QuoteKind,
 } from "./price-model";
 import { holderAddressesOf, indexHolders, readAllBalances } from "./holders";
-import { firstReserveTs, loadLiquidityInputs, loadPoolHistory } from "./pool-history";
+import { firstReserveTs, loadPoolHistory, volumeCarry } from "./pool-history";
 import { getSponsorAddress, simulateView } from "./stellar";
 import { summarizeTraction, type HolderBalance } from "./traction-model";
 import type { Env } from "./types";
@@ -61,9 +61,9 @@ export const TRACTION_SNAPSHOT_KEY = "traction";
 
 /**
  * The liquidity snapshot's hourly TVL series and its 24h / 7d / 30d volume
- * windows look back 30 days. Its all-time volume reads from the active pools'
- * first event, so those reads grow with the vault's age: about 35 rows a day
- * at the Nov 2026 pace (its swaps plus an hourly XLM price).
+ * windows look back 30 days, so each rebuild reads at most 31 days. Its
+ * all-time volume adds the swaps before that, added up from the whole
+ * history once a day (`volumeCarry` in _lib/pool-history.ts).
  */
 const LIQUIDITY_WINDOW_S = 30 * 86_400;
 
@@ -746,7 +746,11 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
   }
 
   const fromHour = hourOf(nowTs - LIQUIDITY_WINDOW_S);
-  const data = await loadLiquidityInputs(env.DB, pools, fromHour);
+  // Read from the UTC midnight at or before the window (30 to 31 days); the
+  // all-time total adds every swap before it, added up once a day.
+  const cutoff = Math.floor(fromHour / 86_400) * 86_400;
+  const allBefore = await volumeCarry(env.DB, pools, cutoff, feeBps);
+  const data = await loadPoolHistory(env.DB, pools, cutoff);
   const snapshot = summarizeLiquidity({
     pools,
     fromHour,
@@ -754,6 +758,7 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
     ...data,
     feeBps,
     dislocation,
+    allBefore,
     asOf: new Date().toISOString(),
   });
   // Active pools with no reserves yet (a venue just registered, or its

@@ -1,8 +1,9 @@
 // A set of pools' reserve and quote-price history, read from D1 for the
-// price and liquidity rebuilds (_lib/ingest.ts). Kept apart from the cron
+// price and liquidity rebuilds (_lib/ingest.ts), and the daily stored volume
+// behind the liquidity snapshot's all-time total. Kept apart from the cron
 // so the queries run under test against the real schema (tests/helpers/d1.mjs).
 
-import { hourOf, type PoolMeta, type ReservePoint } from "./price-model.ts";
+import { hourOf, swapVolumeBefore, type PoolMeta, type ReservePoint, type VolumeWindow } from "./price-model.ts";
 
 export interface PoolHistory {
   reserves: ReservePoint[];
@@ -62,14 +63,44 @@ export async function firstReserveTs(db: D1Database, pools: PoolMeta[]): Promise
   return row?.ts ?? null;
 }
 
+/** Where `volumeCarry` keeps its figure, in `snapshots` (no route serves it). */
+export const VOLUME_CARRY_KEY = "liquidity-volume-carry";
+
+interface StoredCarry extends VolumeWindow {
+  /** The cutoff it was added up to (exclusive). */
+  before: number;
+  /** The pools it covers, sorted. */
+  pools: string[];
+}
+
 /**
- * What the liquidity snapshot is built from: `pools`' history from the
- * earlier of `fromHour` (the 30-day window's start) and the hour of their
- * first event, so `volume.all` counts every swap they have had. Quote
- * prices load from that same hour, and pools left out of `pools` (the
- * Aquarius era) never move it.
+ * The volume and fees of every swap `pools` had before `before`, a UTC
+ * midnight, for the liquidity snapshot's all-time total. The stored figure
+ * is reused while it's for the same cutoff and pools; otherwise it's added
+ * up again from the pools' whole history (quote prices from their first
+ * event, never the Aquarius era) and stored. The cutoff moves once a day,
+ * so that is one whole-history read a day, and an old event indexed late
+ * is counted at the next day's recompute.
  */
-export async function loadLiquidityInputs(db: D1Database, pools: PoolMeta[], fromHour: number): Promise<PoolHistory> {
+export async function volumeCarry(db: D1Database, pools: PoolMeta[], before: number, feeBps: Map<string, number>): Promise<VolumeWindow> {
+  const ids = pools.map((p) => p.address).sort();
+  const row = await db.prepare("SELECT json FROM snapshots WHERE key = ?").bind(VOLUME_CARRY_KEY).first<{ json: string }>();
+  if (row) {
+    const stored = JSON.parse(row.json) as StoredCarry;
+    if (stored.before === before && stored.pools.join(" ") === ids.join(" ")) {
+      return { usd: stored.usd, trades: stored.trades, feesUsd: stored.feesUsd };
+    }
+  }
+
   const first = await firstReserveTs(db, pools);
-  return loadPoolHistory(db, pools, first === null ? fromHour : Math.min(fromHour, hourOf(first)));
+  const volume =
+    first === null || first >= before
+      ? { usd: 0, trades: 0, feesUsd: 0 }
+      : swapVolumeBefore({ pools, ...(await loadPoolHistory(db, pools, hourOf(first))), feeBps, before });
+  const stored: StoredCarry = { before, pools: ids, ...volume };
+  await db
+    .prepare("INSERT OR REPLACE INTO snapshots (key, json, updated_at) VALUES (?, ?, ?)")
+    .bind(VOLUME_CARRY_KEY, JSON.stringify(stored), new Date().toISOString())
+    .run();
+  return volume;
 }
