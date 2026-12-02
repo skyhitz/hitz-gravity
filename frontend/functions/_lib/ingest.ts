@@ -15,6 +15,7 @@
 //   5. Quote prices          — Horizon hourly VWAP vs USDC
 //   6. Price series          — recompute changed hours → price_hourly + snapshot
 //   7. Liquidity             : depth, volume (24h / 7d / 30d, all time), fees, TVL trend (last 30 days) → snapshot
+//                              (rebuilt on new vault events, and hourly)
 //   8. Traction              : active accounts, acquisition channels, holders (hourly) → snapshot
 //                              (holders from our own index: the D1 `holders` table, see _lib/holders.ts)
 
@@ -28,6 +29,7 @@ import {
   decodeReservesBody,
   hourOf,
   isVaultPool,
+  liquidityDue,
   mergeSnapshot,
   orientReserves,
   poolContract,
@@ -85,9 +87,13 @@ export async function runIngest(env: Env): Promise<Record<string, unknown>> {
   const bump = (h: number | null) => {
     if (h !== null) changedFrom = changedFrom === null ? h : Math.min(changedFrom, h);
   };
+  // New reserve points rebuild the liquidity snapshot in this run; quote
+  // prices alone (the current hour is re-read every run) wait for the hour.
+  let poolsChanged = false;
   await step("pools", async () => {
     const r = await syncPools(env);
     bump(r.changedFrom);
+    poolsChanged = r.changedFrom !== null;
     return r;
   });
   await step("quotes", async () => {
@@ -96,7 +102,7 @@ export async function runIngest(env: Env): Promise<Record<string, unknown>> {
     return r;
   });
   await step("price", () => rebuildPrice(env, changedFrom));
-  await step("liquidity", () => rebuildLiquidity(env, changedFrom));
+  await step("liquidity", () => rebuildLiquidity(env, poolsChanged));
   await step("traction", () => rebuildTraction(env));
   return report;
 }
@@ -704,16 +710,15 @@ async function loadPricedPools(env: Env): Promise<PoolMeta[]> {
 
 // ─── 7. Liquidity ────────────────────────────────────────────────────────────
 
-async function rebuildLiquidity(env: Env, changedFrom: number | null) {
+async function rebuildLiquidity(env: Env, poolsChanged: boolean) {
   const row = await env.DB.prepare("SELECT json FROM snapshots WHERE key = ?")
     .bind(LIQUIDITY_SNAPSHOT_KEY)
     .first<{ json: string }>();
   const prev = row ? (JSON.parse(row.json) as LiquiditySnapshot) : null;
   const nowTs = Math.floor(Date.now() / 1000);
-  // Volume windows slide with time, so rebuild at least once per hour even
-  // when nothing on chain changed.
-  const fresh = prev && hourOf(Date.parse(prev.asOf) / 1000) === hourOf(nowTs);
-  if (changedFrom === null && fresh) return { skipped: "no changes" };
+  // On new vault events right away; otherwise once an hour, as the volume
+  // windows slide and the XLM price moves.
+  if (!liquidityDue(prev?.asOf ?? null, nowTs, poolsChanged)) return { skipped: "no vault events this hour" };
 
   const pools = await loadPricedPools(env);
   if (!pools.length) return { skipped: "no priced pools" };

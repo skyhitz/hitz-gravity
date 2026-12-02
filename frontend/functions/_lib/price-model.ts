@@ -453,6 +453,15 @@ export function swapVolumeBefore(args: SwapHistory & { before: number }): Volume
 }
 
 /**
+ * Whether the liquidity snapshot is due a rebuild: right away when the pools
+ * got new reserve points, otherwise once the hour it was built in has passed
+ * (the windows slide, and quote prices move).
+ */
+export function liquidityDue(prevAsOf: string | null, nowTs: number, poolsChanged: boolean): boolean {
+  return poolsChanged || prevAsOf === null || hourOf(Date.parse(prevAsOf) / 1000) !== hourOf(nowTs);
+}
+
+/**
  * Liquidity snapshot for the window [fromHour, now]: current per-pool depth,
  * swap volume and fees for 24h / 7d / 30d and all time, ±2% depth,
  * cross-pool spread and an hourly TVL series. Same inputs as `computeHours`,

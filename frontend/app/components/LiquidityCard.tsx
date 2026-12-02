@@ -7,8 +7,9 @@
  * Two sources:
  *  - The Worker's snapshot (functions/_lib/price-model.ts →
  *    summarizeLiquidity): USD values, the 30-day liquidity trend, and swap
- *    volume and fees, from the vault's own events. Fetched every minute; the
- *    cron refreshes it every 5 minutes.
+ *    volume and fees (24h, 7d, 30d and all time), from the vault's own
+ *    events. Fetched every minute; the cron rebuilds it within 5 minutes of
+ *    a vault event, and hourly.
  *  - The vault itself (`pools()`, read live): each pool's fee and
  *    dislocation right now, the vault's exchange rate between its assets,
  *    and, through the exact port of the contract math (lib/vaultMath.ts),
@@ -409,7 +410,8 @@ export default function LiquidityCard() {
           <p className="mcard-foot">
             Both sides of every pool in the Sovereign Vault, valued at pool price; XLM at the hourly Stellar DEX average. Volume counts each
             hop through a pool (an XLM to USDC swap is two hops), from the vault&apos;s own events; fees are what each hop left in its pool.
-            Fees, rate, depth and impact are read live from the vault and computed with its exact fee formula. Updated every 5 minutes.
+            Fees, rate, depth and impact are read live from the vault and computed with its exact fee formula. Liquidity and volume
+            update within 5 minutes of each trade, and every hour.
           </p>
         </>
       )}

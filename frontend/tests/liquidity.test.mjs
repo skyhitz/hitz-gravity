@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { firstReserveTs, volumeCarry } from "../functions/_lib/pool-history.ts";
-import { hourOf, summarizeLiquidity, swapVolumeBefore } from "../functions/_lib/price-model.ts";
+import { hourOf, liquidityDue, summarizeLiquidity, swapVolumeBefore } from "../functions/_lib/price-model.ts";
 import { testDb } from "./helpers/d1.mjs";
 
 const U = 10_000_000n; // one whole token, 7 decimals
@@ -175,4 +175,16 @@ test("another pool's older events don't move the first event", async () => {
     others: [["COLDAMM", 1, NOW - 400 * DAY, 5_000_000n, 900_000n]], // an Aquarius-era pool, inactive
   });
   assert.equal(await firstReserveTs(db, [XLM_POOL]), NOW - 40 * DAY);
+});
+
+// ─── When the rebuild runs ───────────────────────────────────────────────────
+
+test("the card rebuilds on vault events and once an hour", () => {
+  const earlierThisHour = new Date((hourOf(NOW) + 60) * 1000).toISOString();
+  const lastHour = new Date((hourOf(NOW) - 60) * 1000).toISOString();
+
+  assert.equal(liquidityDue(earlierThisHour, NOW, true), true); // new reserve points: right away
+  assert.equal(liquidityDue(earlierThisHour, NOW, false), false); // only the XLM price re-read: wait
+  assert.equal(liquidityDue(lastHour, NOW, false), true); // the first run of a new hour
+  assert.equal(liquidityDue(null, NOW, false), true); // no snapshot yet
 });
