@@ -12,7 +12,8 @@
  * broader audience (non-crypto users); wallet is a secondary action below
  * a divider.
  *
- * Parent (WalletButton) controls visibility and drives the outcome.
+ * The parent (WalletButton, or the Vault tab's not-connected card) controls
+ * visibility and drives the outcome.
  */
 
 import { useEffect, useState, type FormEvent } from "react";
