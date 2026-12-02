@@ -14,7 +14,8 @@
 //                              RPC), or an AMM's update_reserves (Stellar Expert)
 //   5. Quote prices          — Horizon hourly VWAP vs USDC
 //   6. Price series          — recompute changed hours → price_hourly + snapshot
-//   7. Liquidity             — depth, volume, fees, TVL trend (last 30 days) → snapshot
+//   7. Liquidity             : depth, volume (24h / 7d / 30d, all time), fees, TVL trend (last 30 days) → snapshot
+//                              (rebuilt on new vault events, and hourly)
 //   8. Traction              : active accounts, acquisition channels, holders (hourly) → snapshot
 //                              (holders from our own index: the D1 `holders` table, see _lib/holders.ts)
 
@@ -28,6 +29,7 @@ import {
   decodeReservesBody,
   hourOf,
   isVaultPool,
+  liquidityDue,
   mergeSnapshot,
   orientReserves,
   poolContract,
@@ -37,9 +39,9 @@ import {
   type PoolMeta,
   type PriceSnapshot,
   type QuoteKind,
-  type ReservePoint,
 } from "./price-model";
 import { holderAddressesOf, indexHolders, readAllBalances } from "./holders";
+import { firstReserveTs, loadPoolHistory, volumeCarry } from "./pool-history";
 import { getSponsorAddress, simulateView } from "./stellar";
 import { summarizeTraction, type HolderBalance } from "./traction-model";
 import type { Env } from "./types";
@@ -59,7 +61,12 @@ export const PRICE_SNAPSHOT_KEY = "price-history";
 export const LIQUIDITY_SNAPSHOT_KEY = "liquidity";
 export const TRACTION_SNAPSHOT_KEY = "traction";
 
-/** Liquidity metrics look back 30 days: bounded reads no matter how old the pools get. */
+/**
+ * The liquidity snapshot's hourly TVL series and its 24h / 7d / 30d volume
+ * windows look back 30 days, so each rebuild reads at most 31 days. Its
+ * all-time volume adds the swaps before that, added up from the whole
+ * history once a day (`volumeCarry` in _lib/pool-history.ts).
+ */
 const LIQUIDITY_WINDOW_S = 30 * 86_400;
 
 export async function runIngest(env: Env): Promise<Record<string, unknown>> {
@@ -80,9 +87,13 @@ export async function runIngest(env: Env): Promise<Record<string, unknown>> {
   const bump = (h: number | null) => {
     if (h !== null) changedFrom = changedFrom === null ? h : Math.min(changedFrom, h);
   };
+  // New reserve points rebuild the liquidity snapshot in this run; quote
+  // prices alone (the current hour is re-read every run) wait for the hour.
+  let poolsChanged = false;
   await step("pools", async () => {
     const r = await syncPools(env);
     bump(r.changedFrom);
+    poolsChanged = r.changedFrom !== null;
     return r;
   });
   await step("quotes", async () => {
@@ -91,7 +102,7 @@ export async function runIngest(env: Env): Promise<Record<string, unknown>> {
     return r;
   });
   await step("price", () => rebuildPrice(env, changedFrom));
-  await step("liquidity", () => rebuildLiquidity(env, changedFrom));
+  await step("liquidity", () => rebuildLiquidity(env, poolsChanged));
   await step("traction", () => rebuildTraction(env));
   return report;
 }
@@ -662,14 +673,10 @@ async function rebuildPrice(env: Env, changedFrom: number | null) {
   // Never recompute hours before the active pools have any reserves: those
   // hours belong to pools that have since left the registry (the Aquarius
   // era), and recomputing them without those pools would erase them.
-  const firstActive = await env.DB.prepare(
-    `SELECT min(ts) AS ts FROM pool_reserves WHERE pool IN (${priced.map(() => "?").join(", ")})`
-  )
-    .bind(...priced.map((p) => p.address))
-    .first<{ ts: number | null }>();
-  if (firstActive?.ts == null) return { skipped: "no reserves for the active pools yet" };
-  from = Math.max(from, hourOf(firstActive.ts));
-  const { reserves, seedReserves, quotes, seedQuotes } = await loadWindow(env, priced, from);
+  const firstActive = await firstReserveTs(env.DB, priced);
+  if (firstActive === null) return { skipped: "no reserves for the active pools yet" };
+  from = Math.max(from, hourOf(firstActive));
+  const { reserves, seedReserves, quotes, seedQuotes } = await loadPoolHistory(env.DB, priced, from);
 
   const hours = computeHours({
     pools: priced,
@@ -701,57 +708,17 @@ async function loadPricedPools(env: Env): Promise<PoolMeta[]> {
   return results.map(toPoolMeta).filter((p) => p.quoteKind !== "unpriced");
 }
 
-/**
- * Reserves and quote prices from `from` onward, plus each series' last value
- * before it (so forward-fill is right at the window start).
- */
-async function loadWindow(env: Env, pools: PoolMeta[], from: number) {
-  const seedReserves = new Map<string, { hitz: bigint; quote: bigint }>();
-  const reserves: ReservePoint[] = [];
-  for (const p of pools) {
-    const seed = await env.DB.prepare(
-      "SELECT hitz, quote FROM pool_reserves WHERE pool = ? AND ts < ? ORDER BY ts DESC, event_id DESC LIMIT 1"
-    )
-      .bind(p.address, from)
-      .first<{ hitz: string; quote: string }>();
-    if (seed) seedReserves.set(p.address, { hitz: BigInt(seed.hitz), quote: BigInt(seed.quote) });
-    const { results } = await env.DB.prepare(
-      "SELECT event_id, ts, hitz, quote FROM pool_reserves WHERE pool = ? AND ts >= ? ORDER BY ts, event_id"
-    )
-      .bind(p.address, from)
-      .all<{ event_id: string; ts: number; hitz: string; quote: string }>();
-    for (const r of results) {
-      reserves.push({ pool: p.address, ts: r.ts, eventId: r.event_id, hitz: BigInt(r.hitz), quote: BigInt(r.quote) });
-    }
-  }
-
-  const seedQuotes = new Map<string, number>();
-  const quotes = new Map<string, [number, number][]>();
-  for (const quoteId of new Set(pools.map((p) => p.quoteId).filter((q): q is string => !!q))) {
-    const seed = await env.DB.prepare("SELECT usd FROM quote_prices WHERE quote = ? AND hour < ? ORDER BY hour DESC LIMIT 1")
-      .bind(quoteId, from)
-      .first<{ usd: number }>();
-    if (seed) seedQuotes.set(quoteId, seed.usd);
-    const { results } = await env.DB.prepare("SELECT hour, usd FROM quote_prices WHERE quote = ? AND hour >= ? ORDER BY hour")
-      .bind(quoteId, from)
-      .all<{ hour: number; usd: number }>();
-    quotes.set(quoteId, results.map((r) => [r.hour, r.usd]));
-  }
-  return { reserves, seedReserves, quotes, seedQuotes };
-}
-
 // ─── 7. Liquidity ────────────────────────────────────────────────────────────
 
-async function rebuildLiquidity(env: Env, changedFrom: number | null) {
+async function rebuildLiquidity(env: Env, poolsChanged: boolean) {
   const row = await env.DB.prepare("SELECT json FROM snapshots WHERE key = ?")
     .bind(LIQUIDITY_SNAPSHOT_KEY)
     .first<{ json: string }>();
   const prev = row ? (JSON.parse(row.json) as LiquiditySnapshot) : null;
   const nowTs = Math.floor(Date.now() / 1000);
-  // Volume windows slide with time, so rebuild at least once per hour even
-  // when nothing on chain changed.
-  const fresh = prev && hourOf(Date.parse(prev.asOf) / 1000) === hourOf(nowTs);
-  if (changedFrom === null && fresh) return { skipped: "no changes" };
+  // On new vault events right away; otherwise once an hour, as the volume
+  // windows slide and the XLM price moves.
+  if (!liquidityDue(prev?.asOf ?? null, nowTs, poolsChanged)) return { skipped: "no vault events this hour" };
 
   const pools = await loadPricedPools(env);
   if (!pools.length) return { skipped: "no priced pools" };
@@ -784,7 +751,11 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
   }
 
   const fromHour = hourOf(nowTs - LIQUIDITY_WINDOW_S);
-  const data = await loadWindow(env, pools, fromHour);
+  // Read from the UTC midnight at or before the window (30 to 31 days); the
+  // all-time total adds every swap before it, added up once a day.
+  const cutoff = Math.floor(fromHour / 86_400) * 86_400;
+  const allBefore = await volumeCarry(env.DB, pools, cutoff, feeBps);
+  const data = await loadPoolHistory(env.DB, pools, cutoff);
   const snapshot = summarizeLiquidity({
     pools,
     fromHour,
@@ -792,6 +763,7 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
     ...data,
     feeBps,
     dislocation,
+    allBefore,
     asOf: new Date().toISOString(),
   });
   // Active pools with no reserves yet (a venue just registered, or its
@@ -801,7 +773,12 @@ async function rebuildLiquidity(env: Env, changedFrom: number | null) {
   await env.DB.prepare("INSERT OR REPLACE INTO snapshots (key, json, updated_at) VALUES (?, ?, ?)")
     .bind(LIQUIDITY_SNAPSHOT_KEY, JSON.stringify(snapshot), snapshot.asOf)
     .run();
-  return { tvlUsd: snapshot.totals.tvlUsd, volume30dUsd: snapshot.volume.d30.usd, points: snapshot.history.length };
+  return {
+    tvlUsd: snapshot.totals.tvlUsd,
+    volume30dUsd: snapshot.volume.d30.usd,
+    volumeAllUsd: snapshot.volume.all?.usd,
+    points: snapshot.history.length,
+  };
 }
 
 // ─── 8. Traction ─────────────────────────────────────────────────────────────

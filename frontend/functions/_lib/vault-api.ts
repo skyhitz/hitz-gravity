@@ -286,7 +286,7 @@ export interface UsdPrices {
 
 let usdCache: { at: number; value: UsdPrices | null } | null = null;
 
-/** Best effort: the cron's last snapshot (≤ 5 minutes old), or null. */
+/** Best effort: the cron's last snapshot (rebuilt within 5 minutes of a vault event, and hourly), or null. */
 export async function usdPrices(env: Env): Promise<UsdPrices | null> {
   if (usdCache && Date.now() - usdCache.at < 60_000) return usdCache.value;
   let value: UsdPrices | null = null;

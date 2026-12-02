@@ -337,7 +337,13 @@ export interface LiquiditySnapshot {
     depthUp2Usd: number;
     depthDown2Usd: number;
   };
-  volume: { h24: VolumeWindow; d7: VolumeWindow; d30: VolumeWindow };
+  volume: {
+    h24: VolumeWindow;
+    d7: VolumeWindow;
+    d30: VolumeWindow;
+    /** Every swap since the pools' first event. Absent from snapshots built before it was added. */
+    all?: VolumeWindow;
+  };
   /** [hour (unix seconds), TVL in USD], hourly over the window. */
   history: [number, number][];
 }
@@ -364,25 +370,18 @@ function emptyWindow(): VolumeWindow {
   return { usd: 0, trades: 0, feesUsd: 0 };
 }
 
-/**
- * Liquidity snapshot for the window [fromHour, now]: current per-pool depth,
- * swap volume and fees for 24h / 7d / 30d, ±2% depth, cross-pool spread and
- * an hourly TVL series. Same inputs as `computeHours`, plus each pool's fee.
- */
-export function summarizeLiquidity(args: {
+interface SwapHistory {
   pools: PoolMeta[];
-  fromHour: number;
-  nowTs: number;
   reserves: ReservePoint[];
   seedReserves: Map<string, { hitz: bigint; quote: bigint }>;
   quotes: Map<string, [number, number][]>;
   seedQuotes: Map<string, number>;
   /** Current fee per pool, basis points. */
   feeBps: Map<string, number>;
-  /** Vault pools' current dislocation, as a fraction (0.01 = 1%). */
-  dislocation?: Map<string, number>;
-  asOf: string;
-}): LiquiditySnapshot {
+}
+
+/** The priced pools, their reserve points in event order, and each pool's USD per quote unit at a time. */
+function pricedHistory(args: SwapHistory) {
   const priced = args.pools.filter((p) => p.quoteKind !== "unpriced");
   const pricedSet = new Set(priced.map((p) => p.address));
   const byAddress = new Map(priced.map((p) => [p.address, p]));
@@ -395,16 +394,22 @@ export function summarizeLiquidity(args: {
     pool.quoteKind === "usd"
       ? 1
       : quoteUsdAt(quotes.get(pool.quoteId ?? "") ?? [], args.seedQuotes.get(pool.quoteId ?? ""), ts);
+  return { priced, byAddress, reserves, quotes, usdAt };
+}
 
-  // Volume: classify every reserve change against the pool's previous state.
-  const volume = { h24: emptyWindow(), d7: emptyWindow(), d30: emptyWindow() };
-  const windows: [VolumeWindow, number][] = [
-    [volume.h24, args.nowTs - 86_400],
-    [volume.d7, args.nowTs - 7 * 86_400],
-    [volume.d30, args.nowTs - 30 * 86_400],
-  ];
+/**
+ * Walks the reserve points in event order, classifying each against its
+ * pool's previous state (from `seedReserves` at first): a swap calls `onSwap`
+ * with its USD size and the fee it left in its pool; seeds and deposits
+ * don't. Returns each pool's last reserves.
+ */
+function eachSwap(
+  h: ReturnType<typeof pricedHistory>,
+  args: SwapHistory,
+  onSwap: (ts: number, usd: number, fee: number) => void
+): Map<string, { hitz: bigint; quote: bigint }> {
   const state = new Map(args.seedReserves);
-  for (const r of reserves) {
+  for (const r of h.reserves) {
     const prev = state.get(r.pool);
     state.set(r.pool, { hitz: r.hitz, quote: r.quote });
     if (!prev) continue;
@@ -412,8 +417,8 @@ export function summarizeLiquidity(args: {
     const dQ = r.quote - prev.quote;
     const isSwap = (dH > 0n && dQ < 0n) || (dH < 0n && dQ > 0n);
     if (!isSwap) continue;
-    const pool = byAddress.get(r.pool)!;
-    const usd = usdAt(pool, r.ts);
+    const pool = h.byAddress.get(r.pool)!;
+    const usd = h.usdAt(pool, r.ts);
     if (!usd) continue;
     const tradeUsd = (Number(dQ < 0n ? -dQ : dQ) / 1e7) * usd;
     // Vault pools: the fee each hop actually left in the pool, read off the
@@ -426,15 +431,78 @@ export function summarizeLiquidity(args: {
     } else {
       fee = tradeUsd * ((args.feeBps.get(r.pool) ?? 0) / 10_000);
     }
+    onSwap(r.ts, tradeUsd, fee);
+  }
+  return state;
+}
+
+/**
+ * The volume and fees of every swap in `reserves` before `before` (unix
+ * seconds), unrounded: what the liquidity rebuild stores once a day and
+ * passes back as `allBefore`.
+ */
+export function swapVolumeBefore(args: SwapHistory & { before: number }): VolumeWindow {
+  const w = emptyWindow();
+  eachSwap(pricedHistory(args), args, (ts, usd, fee) => {
+    if (ts >= args.before) return;
+    w.usd += usd;
+    w.trades += 1;
+    w.feesUsd += fee;
+  });
+  return w;
+}
+
+/**
+ * Whether the liquidity snapshot is due a rebuild: right away when the pools
+ * got new reserve points, otherwise once the hour it was built in has passed
+ * (the windows slide, and quote prices move).
+ */
+export function liquidityDue(prevAsOf: string | null, nowTs: number, poolsChanged: boolean): boolean {
+  return poolsChanged || prevAsOf === null || hourOf(Date.parse(prevAsOf) / 1000) !== hourOf(nowTs);
+}
+
+/**
+ * Liquidity snapshot for the window [fromHour, now]: current per-pool depth,
+ * swap volume and fees for 24h / 7d / 30d and all time, ±2% depth,
+ * cross-pool spread and an hourly TVL series. Same inputs as `computeHours`,
+ * plus each pool's fee.
+ *
+ * `reserves` may start before `fromHour`: the hourly series still starts at
+ * `fromHour`. `volume.all` is `allBefore` (the swaps before `reserves`) plus
+ * every swap in `reserves`.
+ */
+export function summarizeLiquidity(
+  args: SwapHistory & {
+    fromHour: number;
+    nowTs: number;
+    /** Vault pools' current dislocation, as a fraction (0.01 = 1%). */
+    dislocation?: Map<string, number>;
+    asOf: string;
+    /** Volume and fees of the pools' swaps before `reserves` start (see `swapVolumeBefore`). */
+    allBefore?: VolumeWindow;
+  }
+): LiquiditySnapshot {
+  const h = pricedHistory(args);
+  const { priced, reserves, quotes, usdAt } = h;
+
+  // Volume: every swap counts into each window it falls in.
+  const volume = { h24: emptyWindow(), d7: emptyWindow(), d30: emptyWindow(), all: { ...(args.allBefore ?? emptyWindow()) } };
+  const windows: [VolumeWindow, number][] = [
+    [volume.h24, args.nowTs - 86_400],
+    [volume.d7, args.nowTs - 7 * 86_400],
+    [volume.d30, args.nowTs - 30 * 86_400],
+    [volume.all, -Infinity],
+  ];
+  const state = eachSwap(h, args, (ts, usd, fee) => {
     for (const [w, since] of windows) {
-      if (r.ts < since) continue;
-      w.usd += tradeUsd;
+      if (ts < since) continue;
+      w.usd += usd;
       w.trades += 1;
       w.feesUsd += fee;
     }
-  }
+  });
 
-  // Current state per pool (the loop above left `state` at the latest reserves).
+  // Current state per pool (`eachSwap` returned the latest reserves).
   const up = Math.sqrt(1.02) - 1;
   const down = 1 / Math.sqrt(0.98) - 1;
   const pools: PoolLiquidity[] = [];
@@ -506,7 +574,7 @@ export function summarizeLiquidity(args: {
       depthUp2Usd: money(pools.reduce((s, p) => s + p.depthUp2Usd, 0)),
       depthDown2Usd: money(pools.reduce((s, p) => s + p.depthDown2Usd, 0)),
     },
-    volume: { h24: win(volume.h24), d7: win(volume.d7), d30: win(volume.d30) },
+    volume: { h24: win(volume.h24), d7: win(volume.d7), d30: win(volume.d30), all: win(volume.all) },
     history: hours.map((h): [number, number] => [h.hour, money(2 * h.quoteSideUsd)]),
   };
 }
