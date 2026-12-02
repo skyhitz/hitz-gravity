@@ -54,7 +54,9 @@ export function pageUrl(path: string): string {
 
 /**
  * The pages a search engine should index, in the order the sitemap lists
- * them. Pages that only make sense mid-task (/sign, /auth/verify) and the
- * canvas-only /ecosystem are left out and marked noindex.
+ * them. Pages that only make sense mid-task (/sign, /auth/verify), the ones
+ * that depend on the visitor's wallet (/vault, /admin) and the canvas-only
+ * /ecosystem are left out and marked noindex. /trade is the home page at a
+ * second address, so it names the home page as canonical instead.
  */
-export const INDEXED_PAGES = ["/", "/whitepaper/", "/integrate/", "/terminal/"] as const;
+export const INDEXED_PAGES = ["/", "/monitor/", "/whitepaper/", "/integrate/", "/terminal/"] as const;

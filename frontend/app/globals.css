@@ -19,7 +19,14 @@
   --gold: #b38b0a;
   --muted: #8e8e93;
   --muted-soft: #5a5a5e;
+
+  /* The page frame every page shares, the terminal's width: the nav, the
+     content and the footer all line up at 1400px, with a 16px gutter on a
+     phone and 24px from 640px up. Used by .frame and the app shell below. */
+  --frame-max: 1400px;
+  --frame-pad: 16px;
 }
+@media (min-width: 640px) { :root { --frame-pad: 24px; } }
 
 @theme inline {
   --color-background: var(--background);
@@ -57,6 +64,15 @@ body {
 }
 
 input, select, button { font-family: inherit; }
+
+/* ─── Page frame ─────────────────────────────────────────────────────────── */
+
+.frame { width: 100%; max-width: var(--frame-max); margin-inline: auto; padding-inline: var(--frame-pad); }
+
+/* Only from 1024px up: a part of a page that adds to the wide layout and
+   would only lengthen a phone's. */
+.wide-only-block { display: none; }
+@media (min-width: 1024px) { .wide-only-block { display: block; } }
 input { color: var(--foreground); }
 
 /* Base .inp utility (used by vault + admin forms). The admin tool cards'
@@ -131,10 +147,10 @@ input { color: var(--foreground); }
   border-bottom: 1px solid var(--border);
 }
 .nav-inner {
-  max-width: 720px; margin: 0 auto; padding: 0 20px;
+  max-width: var(--frame-max); margin: 0 auto; padding: 0 var(--frame-pad);
   height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
 }
-.logo { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.logo { display: flex; align-items: center; gap: 10px; flex-shrink: 0; color: var(--foreground); text-decoration: none; }
 .logo-mark {
   width: 22px; height: 22px; border-radius: 50%;
   background: radial-gradient(circle at 30% 30%, #2a2a2c, #000);
@@ -166,7 +182,7 @@ input { color: var(--foreground); }
   background: linear-gradient(180deg, rgba(20,20,22,0.6), rgba(10,10,10,0));
 }
 .pulse-inner {
-  max-width: 720px; margin: 0 auto; padding: 14px 20px;
+  max-width: var(--frame-max); margin: 0 auto; padding: 14px var(--frame-pad);
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   gap: 18px;
@@ -199,10 +215,15 @@ input { color: var(--foreground); }
      "(Add Asset)" on one line. */
   .pulse-cell.balance { grid-column: 1 / -1; }
 }
+/* Wide screens: the three numbers and the gauge on one line. */
+@media (min-width: 900px) {
+  .pulse-inner { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2fr); gap: 32px; }
+  .pulse-gauge { grid-column: auto; }
+}
 
 /* ─── Main container ─────────────────────────────────────────────────────── */
 
-.main { flex: 1; max-width: 720px; margin: 0 auto; width: 100%; padding: 0 20px 80px; }
+.main { flex: 1; max-width: var(--frame-max); margin: 0 auto; width: 100%; padding: 0 var(--frame-pad) 80px; }
 .section-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.18em; font-weight: 500; }
 
 /* ─── Hero (state-aware primary card) ────────────────────────────────────── */
@@ -344,6 +365,7 @@ input { color: var(--foreground); }
 /* ─── Stack helpers ─────────────────────────────────────────────────────── */
 
 .stack    > * + * { margin-top: 14px; }
+.stack-lg > * + * { margin-top: 16px; }
 .stack-sm > * + * { margin-top: 10px; }
 
 /* ─── Pressure detail (inside hero) ─────────────────────────────────────── */
@@ -502,7 +524,7 @@ input { color: var(--foreground); }
 /* ─── Footer ────────────────────────────────────────────────────────────── */
 
 .footer { border-top: 1px solid var(--border); margin-top: auto; }
-.footer-inner { max-width: 720px; margin: 0 auto; padding: 18px 20px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.footer-inner { max-width: var(--frame-max); margin: 0 auto; padding: 18px var(--frame-pad); display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .footer .contract { font-family: var(--font-geist-mono), Menlo, monospace; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .footer .contract .network { font-family: var(--font-geist-sans), ui-sans-serif, sans-serif; }
 .footer .contract .sep { color: var(--muted-soft); margin: 0 6px; }
@@ -512,7 +534,7 @@ input { color: var(--foreground); }
 /* Phones: links wrap onto rows above the network + contract line, with
    enough height to tap. */
 @media (max-width: 560px) {
-  .footer-inner { flex-direction: column-reverse; align-items: stretch; gap: 14px; padding: 20px 20px 28px; }
+  .footer-inner { flex-direction: column-reverse; align-items: stretch; gap: 14px; padding: 20px var(--frame-pad) 28px; }
   .footer-links { flex-wrap: wrap; gap: 2px 18px; }
   .footer-links a { font-size: 12px; padding: 5px 0; }
 }
@@ -546,31 +568,33 @@ input { color: var(--foreground); }
   z-index: 20;
   backdrop-filter: blur(12px);
 }
-.tabs-bar > * {
-  flex: 1; /* This tells every child to take up an equal fraction of the available space */
-}
-.tabs-bar button {
-  background: transparent; border: 0; color: var(--muted);
+/* On a phone the tabs share the bar equally; from 768px each is as wide as
+   its label and they sit at the start of the bar. */
+.tabs-bar .tab {
+  flex: 1;
+  background: transparent; border: 0; color: var(--muted); text-decoration: none;
   font-size: 13px; font-weight: 500; padding: 10px 8px; border-radius: 10px;
   display: flex; align-items: center; justify-content: center; gap: 8px;
   transition: background 0.15s, color 0.15s, box-shadow 0.15s;
   position: relative; cursor: pointer;
 }
-.tabs-bar button:hover:not(.active) { color: var(--foreground); }
-.tabs-bar button.active { background: var(--bg-2); color: var(--foreground); box-shadow: inset 0 0 0 1px var(--border); }
+@media (min-width: 768px) { .tabs-bar .tab { flex: 0 0 auto; padding: 9px 22px; } }
+.tabs-bar .tab:hover:not(.active) { color: var(--foreground); }
+.tabs-bar .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tabs-bar .tab.active { background: var(--bg-2); color: var(--foreground); box-shadow: inset 0 0 0 1px var(--border); }
 .tabs-bar .tab-ico { font-size: 11px; opacity: 0.6; }
-.tabs-bar button.active .tab-ico { opacity: 1; }
+.tabs-bar .tab.active .tab-ico { opacity: 1; }
 .tabs-bar .badge {
   font-family: var(--font-geist-mono), Menlo, monospace; font-size: 10px;
   padding: 1px 6px; border-radius: 999px; background: var(--bg-2); color: var(--muted);
   min-width: 18px; text-align: center;
 }
-.tabs-bar button.active .badge { background: var(--card); color: var(--accent); }
-.tabs-bar button .vault-badge {
+.tabs-bar .tab.active .badge { background: var(--card); color: var(--accent); }
+.tabs-bar .tab .vault-badge {
   background: var(--purple); color: white;
   animation: vault-breathe 1.5s ease-in-out infinite;
 }
-.tabs-bar button.active .vault-badge { background: var(--purple); color: white; }
+.tabs-bar .tab.active .vault-badge { background: var(--purple); color: white; }
 
 .tab-panel { animation: fadeUp 0.2s ease-out both; }
 
@@ -607,6 +631,40 @@ input { color: var(--foreground); }
 .vault-notice .txt { font-size: 13px; color: var(--foreground); }
 .vault-notice .txt strong { color: var(--purple); font-weight: 600; }
 .vault-notice .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.vault-notice .sub a { color: var(--purple); text-decoration: underline; }
+
+/* ─── Tab layouts ───────────────────────────────────────────────────────── */
+
+/* Trade: the swap alone on a phone or tablet, kept to a form's width; from
+   1024px the price and the account's orbit beside it (TradePanel.tsx). */
+.trade-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; max-width: 640px; margin: 0 auto; }
+.trade-layout .hero { margin: 0; }
+@media (min-width: 1024px) {
+  .trade-layout { max-width: none; grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: 24px; align-items: start; }
+}
+
+/* Vault: the account's card, then the orbit beside it from 1024px. */
+.vault-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 720px; margin: 0 auto; }
+.vault-layout .hero { margin: 0; }
+@media (min-width: 1024px) {
+  .vault-layout { max-width: none; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: start; }
+}
+
+/* Monitor: one column, two from 1024px with .span-all running the full width. */
+.monitor-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.monitor-layout > * { min-width: 0; }
+@media (min-width: 1024px) {
+  .monitor-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .monitor-layout > .span-all { grid-column: 1 / -1; }
+}
+.registry-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (min-width: 1024px) { .registry-pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+
+/* Admin: the tool cards in two columns from 1024px. An open card grows its
+   own row; its neighbour keeps its height. */
+.admin-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
+.admin-tools .tool-card { margin-top: 0; }
+@media (min-width: 1024px) { .admin-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; } }
 
 /* ─── Monitor tab ───────────────────────────────────────────────────────── */
 
@@ -938,7 +996,18 @@ input { color: var(--foreground); }
   .about-facts dt { padding-top: 0; }
 }
 
+/* Wide screens: the heading and lede keep a reading width, the loop and the
+   facts sit side by side, and the questions run in two columns. */
+@media (min-width: 1024px) {
+  .about h1 { font-size: 30px; max-width: 880px; }
+  .about .lede { max-width: 760px; }
+  .about-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 48px; align-items: start; }
+}
+
 .faq { border-top: 1px solid var(--border-soft); }
+@media (min-width: 1024px) {
+  .faq { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 48px; align-items: start; }
+}
 .faq details { border-bottom: 1px solid var(--border-soft); scroll-margin-top: 72px; }
 .faq summary {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -963,3 +1032,18 @@ input { color: var(--foreground); }
   transition: border-color 0.15s;
 }
 .about .about-links a:hover { border-color: var(--muted-soft); text-decoration: none; }
+
+/* ─── Documents (whitepaper, integrate) ─────────────────────────────────── */
+
+/* One column on a phone. From 1024px the contents (.doc-toc) stick to the
+   left while the text keeps a reading width; from 1280px the text is
+   centred in the frame with the contents in the left margin. */
+.doc-grid { display: flex; flex-direction: column; gap: 64px; }
+@media (min-width: 1024px) {
+  .doc-grid { display: grid; grid-template-columns: 220px minmax(0, 1fr); column-gap: 48px; row-gap: 64px; align-items: start; }
+  .doc-grid > .doc-toc { grid-column: 1; grid-row: 1 / span 2; position: sticky; top: 80px; }
+  .doc-grid > :not(.doc-toc) { grid-column: 2; max-width: 48rem; min-width: 0; }
+}
+@media (min-width: 1280px) {
+  .doc-grid { grid-template-columns: minmax(220px, 1fr) minmax(0, 48rem) minmax(0, 1fr); }
+}

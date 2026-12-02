@@ -2,8 +2,8 @@
  * About — the written part of the home page: what HITZ Protocol is, how the
  * loop works, the facts someone checks first, and the questions people ask.
  *
- * A server component, rendered below the app (components/HomeApp.tsx takes it
- * as children). The app above it is a tool: on its own it tells a first-time
+ * A server component, rendered below the Trade tab on the home page and at
+ * /trade/ (app/(app)/(tabs)/page.tsx and trade/page.tsx). The app above it is a tool: on its own it tells a first-time
  * visitor, a search engine or an AI system reading the HTML almost nothing.
  * This is where the page says what it is, in text that is in the HTML and
  * costs no JavaScript. The page's h1 is here.
@@ -119,29 +119,35 @@ export default function About() {
         </article>
       </div>
 
-      <h2 id="how-it-works">How the loop works</h2>
-      <ol className="about-steps">
-        {STEPS.map((step) => (
-          <li key={step.title}>
-            <strong>{step.title}</strong> {step.text}
-          </li>
-        ))}
-      </ol>
-      <p>
-        The loop needs no price feed and no liquidity provider who can leave. What it needs is trading: arbitrage to
-        keep the price honest, and flow for the fee to compound on. The{" "}
-        <Link href="/whitepaper/">whitepaper</Link> has the derivation, the fee math and the evidence.
-      </p>
-
-      <h2 id="facts">Key facts</h2>
-      <dl className="about-facts">
-        {FACTS.map(([label, value]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
+      {/* Side by side on a wide screen (globals.css, .about-cols). */}
+      <div className="about-cols">
+        <div>
+          <h2 id="how-it-works">How the loop works</h2>
+          <ol className="about-steps">
+            {STEPS.map((step) => (
+              <li key={step.title}>
+                <strong>{step.title}</strong> {step.text}
+              </li>
+            ))}
+          </ol>
+          <p>
+            The loop needs no price feed and no liquidity provider who can leave. What it needs is trading: arbitrage to
+            keep the price honest, and flow for the fee to compound on. The{" "}
+            <Link href="/whitepaper/">whitepaper</Link> has the derivation, the fee math and the evidence.
+          </p>
+        </div>
+        <div>
+          <h2 id="facts">Key facts</h2>
+          <dl className="about-facts">
+            {FACTS.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </div>
 
       <h2 id="questions">Questions</h2>
       <div className="faq">
