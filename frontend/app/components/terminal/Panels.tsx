@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { TimeSeriesChart } from "../TimeSeriesChart";
 import { data, UNREACHABLE, type Meta, type PlanId, type PublicPlan, type Result } from "../../lib/terminal";
+import { accountLabel } from "./accountLabel";
 import { day, dayYear, frac, pct, price, short, stamp, timeUtc, tone, usd, xlm } from "./format";
 import { furtherPlan } from "./planReach";
 import { nextPollMs, retryable } from "./pollTiming";
@@ -499,21 +500,8 @@ interface Transfer {
   to_exchange: string | null;
 }
 
-/** How a wallet's class reads. Behavior-based classes are inferences, and say so. */
-const CLASS_LABEL: Record<string, string> = {
-  exchange: "an exchange",
-  exchange_ops: "an exchange wallet",
-  sdf: "SDF",
-  sdf_linked: "SDF",
-  custodian: "a custodian",
-  trading_hub: "a trading hub (inferred)",
-  coinbase_cluster: "the Coinbase cluster (inferred)",
-  whale_active: "an active whale (inferred)",
-  whale_dormant: "a dormant whale (inferred)",
-  burn: "a burn address",
-};
-
-const who = (name: string | null, cls: string, exchange: string | null, account: string) => exchange ?? name ?? CLASS_LABEL[cls] ?? short(account);
+/** A wallet as the alerts name it (accountLabel.ts), or its short address when it has no label. */
+const who = (name: string | null, cls: string, exchange: string | null, account: string) => accountLabel(cls, name, exchange) ?? short(account);
 
 /**
  * The newest transfers, polled, and older pages as the list scrolls, back as far as the plan reaches
