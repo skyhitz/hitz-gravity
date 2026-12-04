@@ -500,7 +500,7 @@ interface Transfer {
   to_exchange: string | null;
 }
 
-/** A wallet as the alerts name it (accountLabel.ts), or its short address when it has no label. */
+/** An account as the alerts name it (accountLabel.ts), or its short address when it has no label. */
 const who = (name: string | null, cls: string, exchange: string | null, account: string) => accountLabel(cls, name, exchange) ?? short(account);
 
 /**
