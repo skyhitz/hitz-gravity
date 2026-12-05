@@ -22,14 +22,12 @@ import Link from "next/link";
 import JsonLd from "../components/JsonLd";
 import { ORG_ID, SITE_ID, breadcrumb, graph, organization, website } from "../lib/schema";
 import { pageMetadata } from "../lib/seo";
-import { OG_IMAGE, PROTOCOL_NAME, TAGLINE, pageUrl } from "../lib/site";
+import { OG_IMAGE, PAGE_TEXT, PROTOCOL_NAME, TAGLINE, pageUrl } from "../lib/site";
 import { CONTRACT_ID } from "../lib/stellar";
 import { VAULT_ID } from "../lib/vault";
 
 const PATH = "/whitepaper/";
-const TITLE = "HITZ Protocol whitepaper. Liquidity without LPs or oracles";
-const DESCRIPTION =
-  "How HITZ Protocol provides liquidity on Stellar without mercenary LPs or oracles: the Sovereign Vault, its dislocation fee and the token's Event Horizon.";
+const { title: TITLE, description: DESCRIPTION } = PAGE_TEXT[PATH];
 /** Shown in the page's header, and the version the structured data states. */
 const VERSION = "7.0";
 

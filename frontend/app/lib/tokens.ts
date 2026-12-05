@@ -9,12 +9,11 @@
 
 import { CONTRACT_ID, simulate } from "./stellar";
 import { loadSdk } from "./sdk";
+import { USDC_SAC, XLM_SAC } from "./site";
 
 export const HITZ_ADDRESS = CONTRACT_ID;
-/** Stellar asset contract of native XLM on mainnet. */
-export const XLM_SAC = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA";
-/** Stellar asset contract of Circle's USDC on mainnet. */
-export const USDC_SAC = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+/** The asset contracts of XLM and USDC on mainnet, defined in site.ts. */
+export { USDC_SAC, XLM_SAC };
 
 export interface TokenInfo {
   address: string;

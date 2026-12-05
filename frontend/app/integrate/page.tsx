@@ -10,24 +10,27 @@ import Link from "next/link";
 import CopyBlock from "../components/integrate/CopyBlock";
 import LiveVault from "../components/integrate/LiveVault";
 import JsonLd from "../components/JsonLd";
+import {
+  API_ENDPOINTS,
+  API_URL as API,
+  CLAUDE_CODE,
+  CONTRACT_ADDRESSES,
+  CONTRACT_GUIDE_URL as GUIDE,
+  CURL_QUOTE,
+  CURL_SWAP,
+  JS_FLOW,
+  MCP_JSON,
+  MCP_TOOLS,
+  MCP_URL as MCP,
+} from "../lib/integrate";
 import { ORG_ID, SITE_ID, breadcrumb, graph, organization, website } from "../lib/schema";
 import { pageMetadata } from "../lib/seo";
-import { OG_IMAGE, SITE_URL, pageUrl } from "../lib/site";
-import { CONTRACT_ID } from "../lib/stellar";
-import { USDC_SAC, XLM_SAC } from "../lib/tokens";
-import { VAULT_ID } from "../lib/vault";
+import { OG_IMAGE, PAGE_TEXT, pageUrl } from "../lib/site";
 
 const PATH = "/integrate/";
-const TITLE = "Integrate HITZ. Sovereign Vault API and MCP server";
-const DESCRIPTION =
-  "Trade HITZ on Stellar from a bot, an app or an AI agent: a keyless HTTP API and an MCP server that build ready-to-sign Sovereign Vault swaps.";
+const { title: TITLE, description: DESCRIPTION } = PAGE_TEXT[PATH];
 
 export const metadata: Metadata = pageMetadata({ title: TITLE, description: DESCRIPTION, path: PATH, type: "article" });
-
-const SITE = SITE_URL;
-const API = `${SITE}/api/v1`;
-const MCP = `${SITE}/mcp`;
-const GUIDE = "https://docs.skyhitz.io/vault/integration";
 
 const structuredData = graph(
   organization,
@@ -70,72 +73,6 @@ const structuredData = graph(
   },
   breadcrumb("Integrate", PATH)
 );
-
-const TOOLS: [string, string][] = [
-  ["get_vault", "Pools, prices, fees, USD values and the Event Horizon."],
-  ["get_account", "An account's balances, trustlines, and how much HITZ it can buy before being vaulted."],
-  ["quote", "Exact quote from the contract's math. Sell an amount, or ask for an amount out."],
-  ["build_swap", "An unsigned transaction for the user's account, with a link to sign it in their wallet."],
-  ["submit_transaction", "Submits the signed transaction and returns what was bought."],
-  ["get_transaction", "Status of a transaction, with the swap decoded."],
-];
-
-const ENDPOINTS: [string, string][] = [
-  ["GET /vault", "Pools, prices, fees, the Event Horizon"],
-  ["GET /quote?sell=XLM&buy=HITZ&amount=100", "Exact quote; buy_amount= instead finds the input, account= adds checks"],
-  ["POST /swap", "{account, sell, buy, amount, slippage_bps?} → unsigned transaction"],
-  ["POST /submit", "{xdr} → submits a signed vault transaction, waits for the result"],
-  ["GET /tx?hash=…", "Transaction status, swap decoded"],
-  ["GET /account?address=G…", "Balances, trustlines, room under the Event Horizon"],
-];
-
-const ADDRESSES: [string, string][] = [
-  ["Sovereign Vault", VAULT_ID],
-  ["HITZ", CONTRACT_ID],
-  ["XLM (asset contract)", XLM_SAC],
-  ["USDC (Circle, asset contract)", USDC_SAC],
-];
-
-const CURL_QUOTE = `curl "${API}/quote?sell=XLM&buy=HITZ&amount=100"`;
-
-const CURL_SWAP = `curl -X POST ${API}/swap \\
-  -H "content-type: application/json" \\
-  -d '{"account":"G…YOUR_ACCOUNT","sell":"XLM","buy":"HITZ","amount":"100","slippage_bps":100}'`;
-
-const JS_FLOW = `import { Networks, TransactionBuilder } from "@stellar/stellar-sdk";
-
-const post = (path, body) =>
-  fetch("${API}" + path, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  }).then((r) => r.json());
-
-// 1. Build: the API quotes, simulates and assembles the transaction.
-const built = await post("/swap", {
-  account: keypair.publicKey(),
-  sell: "XLM",
-  buy: "HITZ",
-  amount: "100",
-});
-if (built.error) throw new Error(built.error);
-console.log(built.buy.expected, built.warnings);
-
-// 2. Sign it yourself. The API never sees a key.
-const tx = TransactionBuilder.fromXDR(built.xdr, Networks.PUBLIC);
-tx.sign(keypair);
-
-// 3. Submit and wait for the result.
-const result = await post("/submit", { xdr: tx.toXDR() });
-console.log(result.status, result.call?.bought, result.explorer);`;
-
-const CLAUDE_CODE = `claude mcp add --transport http hitz-vault ${MCP}`;
-
-const MCP_JSON = `{
-  "mcpServers": {
-    "hitz-vault": { "url": "${MCP}" }
-  }
-}`;
 
 /** The sections below, for the list beside them on a wide screen. */
 const CONTENTS: [id: string, title: string][] = [
@@ -207,7 +144,7 @@ export default function IntegratePage() {
               <CopyBlock code={MCP_JSON} label="Cursor and similar clients (mcp.json)" />
             </div>
             <dl className="grid gap-2">
-              {TOOLS.map(([name, what]) => (
+              {MCP_TOOLS.map(([name, what]) => (
                 <div key={name} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
                   <dt className="font-mono text-[13px] text-accent sm:w-44 shrink-0">{name}</dt>
                   <dd className="text-sm">{what}</dd>
@@ -230,7 +167,7 @@ export default function IntegratePage() {
               .
             </p>
             <div className="grid gap-2">
-              {ENDPOINTS.map(([route, what]) => (
+              {API_ENDPOINTS.map(([route, what]) => (
                 <div key={route} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
                   <span className="font-mono text-[12px] text-foreground sm:w-72 shrink-0 break-all">{route}</span>
                   <span className="text-sm">{what}</span>
@@ -290,7 +227,7 @@ export default function IntegratePage() {
               covers the fee math, events, calling from another contract, and arbitrage sizing.
             </p>
             <div className="grid gap-2">
-              {ADDRESSES.map(([name, address]) => (
+              {CONTRACT_ADDRESSES.map(([name, address]) => (
                 <div key={name} className="flex flex-col sm:flex-row sm:gap-4 border-b border-border-soft pb-2">
                   <span className="text-sm sm:w-56 shrink-0">{name}</span>
                   <a

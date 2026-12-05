@@ -12,38 +12,20 @@ import { useCallback, useEffect, useState } from "react";
 import WalletButton from "../WalletButton";
 import { useWallet } from "../../contexts/WalletContext";
 import * as api from "../../lib/terminal";
-import type { Me, PublicPlan } from "../../lib/terminal";
+import {
+  TERMINAL_API_URL,
+  TERMINAL_CURL,
+  TERMINAL_ENDPOINTS,
+  TERMINAL_HEADLINE,
+  TERMINAL_INTRO,
+  type Me,
+  type PublicPlan,
+} from "../../lib/terminal";
 import { KeysAndHooks, Pricing, useTerminalSignIn } from "./Account";
 import { AlertsPanel, BooksPanel, FeedPanel, FlowsPanel, LeveragePanel, LiquidationsPanel, OverviewStrip, SdfPanel, SpreadsPanel, TransfersPanel } from "./Panels";
 import { stamp } from "./format";
 import { AuctionsPanel, BorrowersPanel, DefiPanel, LendingPanel } from "./LendingPanels";
 import { CatalystPanel } from "./CatalystPanel";
-
-const SITE = "https://skyhitz.io";
-
-const ENDPOINTS: [string, string][] = [
-  ["GET /data/overview", "The headline numbers"],
-  ["GET /data/spreads?resolution=1m|5m|1h|1d", "Kraken and Coinbase against the Stellar DEX"],
-  ["GET /data/liquidations?resolution=5m|1h|1d", "Longs and shorts liquidated, all XLM perpetuals"],
-  ["GET /data/liquidation_feed?limit=100", "Each Bybit and OKX liquidation"],
-  ["GET /data/leverage?resolution=5m|1h|1d", "Open interest, funding, accounts long"],
-  ["GET /data/books?resolution=1m|5m|1h|1d", "Depth within 0.5, 1 and 2%, tilt"],
-  ["GET /data/flows?from=2024-01-01", "Whale and exchange flows and reserves by day"],
-  ["GET /data/transfers?min_xlm=10000000", "Labeled transfers, newest first"],
-  ["GET /data/sdf?from=2024-01-01", "SDF's supply to exchanges and its pace"],
-  ["GET /data/alerts", "Deposits, withdrawals, SDF, liquidation bursts, spread spikes"],
-  ["GET /data/labels", "The labeled wallet book (Institutional)"],
-  ["GET /data/defi?from=2026-01-01", "The Stellar DeFi map: each measured protocol's holdings and debt by day (Blend and the DEXs so far)"],
-  ["GET /data/lending?resolution=1h|1d", "Blend's reserves: supplied, borrowed, rates, utilization"],
-  ["GET /data/ladder?resolution=1h|1d", "On-chain debt by how far XLM must fall to liquidate it"],
-  ["GET /data/auctions?limit=100", "Each Blend liquidation auction (fillers on Institutional)"],
-  ["GET /data/borrowers?day=2026-01-01", "Every Blend borrower and its liquidation price (Institutional)"],
-  ["GET /data/catalysts?from=2026-01-01", "The XLM catalyst calendar: what is coming, and each announcement where it was published first"],
-  ["GET /data/status", "When each dataset last updated"],
-];
-
-const CURL = `curl -H "Authorization: Bearer htz_YOUR_KEY" \\
-  "${SITE}/api/terminal/data/spreads?resolution=1m&from=2026-11-13T00:00:00Z"`;
 
 export default function TerminalApp() {
   const { publicKey, connectionType } = useWallet();
@@ -102,11 +84,8 @@ export default function TerminalApp() {
 
       <main className="frame py-6 space-y-6">
         <header className="space-y-1">
-          <h1 className="text-lg font-semibold tracking-tight">HITZ Terminal: live XLM market, leverage and on-chain flow data</h1>
-          <p className="text-xs text-muted max-w-3xl leading-relaxed">
-            The Stellar DEX against Kraken and Coinbase, liquidations across every XLM perpetual, order books, labeled whale and exchange flows,
-            SDF supply, and Stellar&apos;s own lending: who borrows, and where on-chain liquidations sit. Free an hour behind. Paid plans are live, with alerts to your webhooks and, from Pro, an API.
-          </p>
+          <h1 className="text-lg font-semibold tracking-tight">{TERMINAL_HEADLINE}</h1>
+          <p className="text-xs text-muted max-w-3xl leading-relaxed">{TERMINAL_INTRO}</p>
         </header>
 
         <OverviewStrip version={version} fast={paid} />
@@ -147,13 +126,13 @@ export default function TerminalApp() {
           <p className="text-muted text-xs uppercase tracking-[0.18em]">Developer API</p>
           <h2 className="text-2xl font-semibold tracking-tight">The same data, from your code</h2>
           <p className="text-sm text-muted max-w-3xl">
-            Every panel is an endpoint under <span className="font-mono text-foreground">{SITE}/api/terminal</span>. Without a key you get the free
+            Every panel is an endpoint under <span className="font-mono text-foreground">{TERMINAL_API_URL}</span>. Without a key you get the free
             shape (an hour behind, hourly bins, a week). Pro and Institutional keys get live data at the plan&apos;s resolution and history. Times are
             ISO dates or milliseconds; answers carry a <span className="font-mono">meta</span> block saying exactly what window you got.
           </p>
-          <pre className="bg-card border border-border rounded-lg p-3 text-[12px] font-mono overflow-x-auto">{CURL}</pre>
+          <pre className="bg-card border border-border rounded-lg p-3 text-[12px] font-mono overflow-x-auto">{TERMINAL_CURL}</pre>
           <div className="bg-card border border-border rounded-lg divide-y divide-border-soft">
-            {ENDPOINTS.map(([path, what]) => (
+            {TERMINAL_ENDPOINTS.map(([path, what]) => (
               <div key={path} className="flex flex-wrap justify-between gap-2 px-3 py-1.5 text-[12px]">
                 <span className="font-mono">{path}</span>
                 <span className="text-muted">{what}</span>
