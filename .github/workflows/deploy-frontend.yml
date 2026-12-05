@@ -1,5 +1,6 @@
 # Deploys the site and its Worker (frontend/) to Cloudflare on every push to
-# main that touches frontend/, and on demand from the Actions tab.
+# main that touches frontend/ or WHITEPAPER.md (the build writes it into the
+# site as /whitepaper.md), and on demand from the Actions tab.
 #
 #   1. Install from the lockfile, run the tests, build the static export.
 #   2. Apply pending D1 migrations. A Worker that reads a new schema must not
@@ -23,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "frontend/**"
+      - "WHITEPAPER.md"
       - ".github/workflows/deploy-frontend.yml"
   workflow_dispatch:
 
