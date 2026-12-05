@@ -6,8 +6,31 @@
 // real binding's.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { INDEXED_PAGES, MARKDOWN_PAGES } from "../app/lib/site.ts";
 import { markdownTokens, prefersMarkdown, servePage } from "../functions/_lib/markdown.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** `run_worker_first` from wrangler.toml's [assets] block: a TOML array of strings, comments allowed. */
+function runWorkerFirst() {
+  const toml = readFileSync(join(root, "wrangler.toml"), "utf8");
+  const assets = toml.slice(toml.indexOf("\n[assets]"));
+  const m = /^run_worker_first\s*=\s*(\[[\s\S]*?\])/m.exec(assets);
+  assert.ok(m, "wrangler.toml [assets] sets run_worker_first");
+  return JSON.parse(m[1].replace(/#.*$/gm, "").replace(/,\s*\]$/, "]"));
+}
+
+test("run_worker_first is the API, the MCP server and exactly the pages with markdown", () => {
+  assert.deepEqual(runWorkerFirst().sort(), ["/api/*", "/mcp", ...Object.keys(MARKDOWN_PAGES)].sort());
+});
+
+test("every indexed page has markdown", () => {
+  for (const page of INDEXED_PAGES) assert.ok(Object.hasOwn(MARKDOWN_PAGES, page), page);
+});
 
 const CHROME =
   "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";

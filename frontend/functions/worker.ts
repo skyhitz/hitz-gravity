@@ -1,13 +1,14 @@
 // Workers entrypoint. Replaces the Pages Functions auto-routing with an
 // explicit dispatch table so we can use bindings Pages doesn't support
 // (notably `send_email`). Static assets in out/ are served by the
-// [assets] binding; this Worker only runs for /api/* and /mcp (see
-// `run_worker_first` in wrangler.toml).
+// [assets] binding; this Worker runs for /api/*, /mcp and the pages that
+// have a markdown version (see `run_worker_first` in wrangler.toml), which
+// _lib/markdown.ts negotiates.
 //
 // Keeping the router as a plain object lookup — one line per endpoint,
 // O(1) dispatch, trivial to scan. No framework needed.
 //
-// Around the table, for every request alike (_lib/guard.ts): the edge rate
+// Around the table, for every API request alike (_lib/guard.ts): the edge rate
 // limiters, a cap on the request body, security headers on the answer, and a
 // plain 500 for anything a handler didn't catch.
 
@@ -32,6 +33,7 @@ import { runArbBot } from "./_lib/arb-worker";
 import { runAdminJob, watchSponsor } from "./_lib/sponsor-ops";
 import { declaresOversizeBody, secured, withinEdgeLimits } from "./_lib/guard";
 import { clientIp } from "./_lib/http";
+import { servePage } from "./_lib/markdown";
 
 /** The arbitrage bot's cron (wrangler.toml), offset from ingestion's "*\/5 * * * *". */
 const ARB_CRON = "2-59/5 * * * *";
@@ -124,12 +126,14 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
 
-    // Only /api/* is ours. Anything else is a static asset — defer to the
-    // assets binding. In practice this branch rarely runs because
-    // `run_worker_first = ["/api/*"]` keeps non-API traffic on the assets
-    // side, but it's the correct fallback if that config ever drifts.
+    // Only /api/* and /mcp are ours. Anything else is a page or a static
+    // file for the assets binding. The pages with a markdown version reach
+    // here first (`run_worker_first`), so an agent that asks for
+    // text/markdown gets it; any other path arrives only when out/ has no
+    // file for it, and servePage hands it to the binding untouched. Pages
+    // skip the rate limiters, as they did when the binding served them alone.
     if (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp") {
-      return env.ASSETS.fetch(request);
+      return servePage(request, env.ASSETS);
     }
 
     // Preflights are answered without counting: a browser sends them on its own.
