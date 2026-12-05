@@ -3,6 +3,9 @@
  * vault's liquidity, traction, Total Mass and the Event Horizon, and the
  * registry, live from the chain (components/MonitorPanel.tsx).
  *
+ * lib/page-markdown.ts describes the page for agents, panel by panel: change
+ * it when a panel comes or goes.
+ *
  * House style: no em-dashes. Use commas or periods.
  */
 
@@ -11,15 +14,11 @@ import JsonLd from "../../../components/JsonLd";
 import MonitorPanel from "../../../components/MonitorPanel";
 import { breadcrumb, graph, organization, website } from "../../../lib/schema";
 import { pageMetadata } from "../../../lib/seo";
+import { PAGE_TEXT } from "../../../lib/site";
 
 const PATH = "/monitor/";
 
-export const metadata: Metadata = pageMetadata({
-  title: "HITZ Monitor. Price, liquidity, holders and the Event Horizon",
-  description:
-    "Live HITZ Protocol data from Stellar: every holder in orbit around the Sovereign Vault, the HITZ price, vault liquidity, traction, Total Mass and the Event Horizon.",
-  path: PATH,
-});
+export const metadata: Metadata = pageMetadata({ ...PAGE_TEXT[PATH], path: PATH });
 
 const structuredData = graph(organization, website, breadcrumb("HITZ Monitor", PATH));
 

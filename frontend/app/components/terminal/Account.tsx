@@ -137,6 +137,7 @@ export function Pricing({ plans, me, onPaid }: { plans: PublicPlan[] | null; me:
         <div>
           <p className="text-muted text-xs uppercase tracking-[0.18em]">Plans</p>
           <h2 className="text-2xl font-semibold tracking-tight">Pay in USDC or XLM</h2>
+          {/* Written a second time in lib/page-markdown.ts, the Terminal's markdown version: change both. */}
           <p className="text-sm text-muted max-w-2xl mt-1">
             One transaction swaps your payment for HITZ in the Sovereign Vault and sends it to the treasury. You never hold HITZ. Upgrading
             turns the days left into extra days on the new plan.

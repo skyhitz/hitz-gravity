@@ -31,7 +31,10 @@ wrangler.toml             Worker config ( assets + KV + send_email + vars )
 
 Two tsconfigs: the root one for the Next app, `functions/tsconfig.json`
 for the Workers runtime. ESLint ignores `functions/` (covered by the
-functions tsconfig instead).
+functions tsconfig instead). Modules that Node also runs, because a test or
+a build script imports them (`node --experimental-strip-types`), import each
+other with the `.ts` extension, which both tsconfigs allow
+(`allowImportingTsExtensions`).
 
 ## Pages, load time and what crawlers read
 
@@ -66,7 +69,8 @@ contents beside the text.
 | `app/lib/site.ts` | Names, URLs and contract ids shared by pages, metadata and structured data |
 | `app/lib/seo.ts` | `pageMetadata()`: a page's title, description, canonical URL, Open Graph and Twitter card. Every page uses it, because Next merges metadata shallowly |
 | `app/lib/schema.ts`, `app/components/JsonLd.tsx` | schema.org structured data |
-| `app/components/About.tsx`, `app/lib/faq.ts` | The written part of the home page and its questions; both restate `WHITEPAPER.md` |
+| `app/components/About.tsx`, `app/lib/about.ts`, `app/lib/faq.ts` | The written part of the home page, its text and its questions; all restate `WHITEPAPER.md` |
+| `app/lib/page-markdown.ts`, `scripts/page-markdown.mjs` | Each content page in markdown for agents (`/index.md`, `/monitor.md`, `/whitepaper.md`, `/integrate.md`, `/terminal.md`), written by `pnpm build` from the modules the pages render and from `WHITEPAPER.md`. See "Markdown for agents" below |
 | `app/sitemap.ts`, `public/robots.txt`, `public/llms.txt` | The sitemap (indexed pages only), the crawler rules (everyone welcome, AI crawlers by name, and a `Content-Signal` line allowing search, AI input and AI training) and the summary for language models |
 | `public/.well-known/api-catalog` | The API catalog (RFC 9727): the HTTP API and the MCP server, with the API's OpenAPI description and the docs of both |
 | `public/auth.md` | How an agent gets a credential, a HITZ Terminal API key: with its own Stellar account, or from the user. Agent-readiness scanners read it too (the [auth.md](https://github.com/workos/auth.md) convention). `tests/auth-md.test.mjs` sends every request it shows to the terminal's router |
@@ -82,19 +86,43 @@ be added to `connect-src`; `tests/site-files.test.mjs` fails if the RPC URL
 in the code isn't there. The home page also sends `Link` headers (RFC 8288)
 that point agents to the API catalog, the OpenAPI description, `/integrate/`
 and `llms.txt`; the same tests fail if one of them leads to something the
-site doesn't serve.
+site doesn't serve. Markdown files (`auth.md` and the pages' markdown) go
+out as `text/markdown; charset=utf-8`, readable from any origin, with the
+same `Content-Signal` as `robots.txt`.
+
+**Markdown for agents.** An agent that asks `/`, `/trade/`, `/monitor/`,
+`/whitepaper/`, `/integrate/` or `/terminal/` for `Accept: text/markdown`,
+ranked at least as high as HTML, gets the page as markdown, with
+`Content-Type: text/markdown; charset=utf-8`, `Vary: Accept`,
+`x-markdown-tokens` and a `Content-Location` naming the file. Browsers,
+`curl`'s `*/*` and requests with no `Accept` get the HTML as before, plus
+`Vary: Accept` and a `Link` to the markdown. Cloudflare's own Markdown for
+Agents needs a Pro zone, so the Worker does this (`functions/_lib/markdown.ts`):
+`run_worker_first` in `wrangler.toml` lists the six pages next to `/api/*`
+and `/mcp`, and a test keeps that list equal to `MARKDOWN_PAGES` in
+`app/lib/site.ts`. Views of those pages count as Worker requests. The text
+comes from the modules the pages render, so a page and its markdown can't
+disagree; the few sentences that `/integrate/` and the Terminal's API and
+pricing sections repeat are marked in both places. Live numbers stay out of
+the files, which point to `/api/v1/vault` and the other endpoints instead.
+To check a deploy:
+
+```bash
+curl -sI -H 'Accept: text/markdown' https://skyhitz.io/
+```
 
 ## Dev
 
 ```bash
 pnpm dev            # next dev on :3000
-pnpm build          # static export → out/
+pnpm build          # static export → out/, then the pages' markdown into it
 pnpm test           # Logic tests (Node 22.6+): gateway policy, rate limits, reserves, account records, recovery, jobs
 ```
 
 ## Deploy
 
-Every push to `main` that touches `frontend/` deploys itself:
+Every push to `main` that touches `frontend/` or `WHITEPAPER.md` (the build
+writes it into the site as `/whitepaper.md`) deploys itself:
 `.github/workflows/deploy-frontend.yml` runs the tests, builds, applies
 pending D1 migrations and runs `wrangler deploy`. Start it by hand from the
 Actions tab ("Deploy frontend", Run workflow) to redeploy `main`. It needs
@@ -115,7 +143,9 @@ schema.
 
 Single deploy ships the Worker and the static site together. The
 `[assets]` binding in `wrangler.toml` points at `out/`, and the Worker
-only runs for `/api/*` paths (via `run_worker_first`).
+runs first only for `/api/*`, `/mcp` and the six pages with a markdown
+version (via `run_worker_first`); everything else is served straight from
+the assets.
 
 ## One-time Cloudflare setup
 
@@ -316,7 +346,9 @@ npx wrangler d1 execute hitz-data --remote --command "DELETE FROM terminal_grant
 ## Guards on every request
 
 Before a request reaches a handler, `functions/worker.ts` runs it through
-`functions/_lib/guard.ts`:
+`functions/_lib/guard.ts` (page requests, which reach the Worker only to be
+answered in markdown or HTML, skip these, as they did when the assets binding
+served them alone):
 
 - **Edge rate limits** (`[[ratelimits]]` in `wrangler.toml`), per caller
   address and per Cloudflare location: 300 requests a minute to anything, and

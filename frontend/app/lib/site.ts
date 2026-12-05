@@ -44,6 +44,11 @@ export const OG_IMAGE = {
 export const HITZ_CONTRACT = "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU";
 export const VAULT_CONTRACT = "CDEISYZM526FZJ4PDWNVKD7UHXFO4ATT46K47YTUQAOLWZQV64ANNBWU";
 
+/** Stellar asset contract of native XLM on mainnet. */
+export const XLM_SAC = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA";
+/** Stellar asset contract of Circle's USDC on mainnet. */
+export const USDC_SAC = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+
 export const explorerContract = (id: string) => `https://stellar.expert/explorer/public/contract/${id}`;
 
 /** A page's full URL, with the trailing slash every page is served at (next.config.ts). */
@@ -60,3 +65,43 @@ export function pageUrl(path: string): string {
  * second address, so it names the home page as canonical instead.
  */
 export const INDEXED_PAGES = ["/", "/monitor/", "/whitepaper/", "/integrate/", "/terminal/"] as const;
+
+/** Each indexed page's title and description: its metadata, and the front matter of its markdown version. */
+export const PAGE_TEXT: Record<(typeof INDEXED_PAGES)[number], { title: string; description: string }> = {
+  "/": { title: HOME_TITLE, description: HOME_DESCRIPTION },
+  "/monitor/": {
+    title: "HITZ Monitor. Price, liquidity, holders and the Event Horizon",
+    description:
+      "Live HITZ Protocol data from Stellar: every holder in orbit around the Sovereign Vault, the HITZ price, vault liquidity, traction, Total Mass and the Event Horizon.",
+  },
+  "/whitepaper/": {
+    title: "HITZ Protocol whitepaper. Liquidity without LPs or oracles",
+    description:
+      "How HITZ Protocol provides liquidity on Stellar without mercenary LPs or oracles: the Sovereign Vault, its dislocation fee and the token's Event Horizon.",
+  },
+  "/integrate/": {
+    title: "Integrate HITZ. Sovereign Vault API and MCP server",
+    description:
+      "Trade HITZ on Stellar from a bot, an app or an AI agent: a keyless HTTP API and an MCP server that build ready-to-sign Sovereign Vault swaps.",
+  },
+  "/terminal/": {
+    title: "HITZ Terminal. XLM liquidations, DEX spreads and whale flows",
+    description:
+      "Live XLM data: Stellar DEX against Kraken and Coinbase, liquidations across XLM perpetuals, order books, labeled whale and exchange flows, alerts and an API.",
+  },
+};
+
+/**
+ * The pages with a markdown version, and the file it is in. An agent that asks
+ * for `Accept: text/markdown` gets the file instead of the HTML
+ * (functions/_lib/markdown.ts), and the build writes the files into out/
+ * (scripts/page-markdown.mjs). /trade/ is the home page at a second address.
+ */
+export const MARKDOWN_PAGES: Readonly<Record<string, string>> = {
+  "/": "/index.md",
+  "/trade/": "/index.md",
+  "/monitor/": "/monitor.md",
+  "/whitepaper/": "/whitepaper.md",
+  "/integrate/": "/integrate.md",
+  "/terminal/": "/terminal.md",
+};

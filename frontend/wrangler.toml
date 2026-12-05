@@ -2,8 +2,9 @@
 #
 # This project runs on Workers + Static Assets (Cloudflare's recommended
 # successor to Pages). The Worker entry is `functions/worker.ts`; it
-# handles /api/* routes. Everything else is served directly from the
-# static export in out/ by the [assets] binding.
+# handles /api/* routes, and answers agents that ask the content pages for
+# markdown. Everything else is served directly from the static export in
+# out/ by the [assets] binding.
 #
 # Deploy:
 #   pnpm build                        # next build → out/
@@ -34,16 +35,20 @@ main = "functions/worker.ts"
 compatibility_date = "2025-10-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Static assets from the Next.js export. The Worker only runs for /api/*
-# and /mcp (the MCP server for AI agents); everything else (HTML, JS, CSS)
-# is served directly off Cloudflare's edge without invoking the Worker.
+# Static assets from the Next.js export. The Worker runs first for /api/*,
+# /mcp (the MCP server for AI agents) and the six pages with a markdown
+# version (MARKDOWN_PAGES in app/lib/site.ts; tests/markdown-negotiation.test.mjs
+# keeps the two lists equal): an agent that asks one of them for
+# text/markdown gets the page's .md file (functions/_lib/markdown.ts), and
+# anyone else the HTML. Everything else (other pages, JS, CSS, images) is
+# served directly off Cloudflare's edge without invoking the Worker.
 # `not_found_handling = "404-page"` uses out/_not-found* as the 404
 # response for non-API misses.
 [assets]
 directory = "./out"
 binding = "ASSETS"
 not_found_handling = "404-page"
-run_worker_first = ["/api/*", "/mcp"]
+run_worker_first = ["/api/*", "/mcp", "/", "/trade/", "/monitor/", "/whitepaper/", "/integrate/", "/terminal/"]
 
 [[kv_namespaces]]
 binding = "MAGIC_LINKS"

@@ -9,12 +9,10 @@ import JsonLd from "../../components/JsonLd";
 import TerminalApp from "../../components/terminal/TerminalApp";
 import { ORG_ID, SITE_ID, breadcrumb, graph, organization, website } from "../../lib/schema";
 import { pageMetadata } from "../../lib/seo";
-import { OG_IMAGE, pageUrl } from "../../lib/site";
+import { OG_IMAGE, PAGE_TEXT, pageUrl } from "../../lib/site";
 
 const PATH = "/terminal/";
-const TITLE = "HITZ Terminal. XLM liquidations, DEX spreads and whale flows";
-const DESCRIPTION =
-  "Live XLM data: Stellar DEX against Kraken and Coinbase, liquidations across XLM perpetuals, order books, labeled whale and exchange flows, alerts and an API.";
+const { title: TITLE, description: DESCRIPTION } = PAGE_TEXT[PATH];
 
 export const metadata: Metadata = pageMetadata({ title: TITLE, description: DESCRIPTION, path: PATH });
 

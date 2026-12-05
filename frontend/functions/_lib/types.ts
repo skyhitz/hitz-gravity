@@ -10,8 +10,9 @@ import type { RateLimiter } from "./guard";
 
 export interface Env {
   // Static assets binding — the [assets] block in wrangler.toml points at
-  // out/. We delegate non-/api/* requests to this so the Worker only
-  // handles API routes. `Fetcher` is the same shape as `fetch` itself.
+  // out/. Requests outside /api/* and /mcp go to it, through _lib/markdown.ts
+  // for the pages with a markdown version. `Fetcher` is the same shape as
+  // `fetch` itself.
   ASSETS: { fetch: typeof fetch };
 
   // KV binding — see wrangler.toml

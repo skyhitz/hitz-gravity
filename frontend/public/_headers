@@ -59,6 +59,15 @@
   Link: </integrate/>; rel="service-doc"
   Link: </llms.txt>; rel="describedby"
 
+# The home page's markdown names the same four: it is also what an agent that
+# asks / for text/markdown gets (functions/_lib/markdown.ts), and that answer
+# carries /index.md's headers, not these.
+/index.md
+  Link: </.well-known/api-catalog>; rel="api-catalog"
+  Link: </api/v1/openapi.json>; rel="service-desc"
+  Link: </integrate/>; rel="service-doc"
+  Link: </llms.txt>; rel="describedby"
+
 # ─── Fingerprinted build output ──────────────────────────────────────────────
 #
 # Every file under /_next/static/ has a hash of its contents in its name, so a
@@ -87,11 +96,17 @@
 # fetches them, and readable from any origin, so a tool running in a browser
 # can fetch them too. (stellar.toml already gets its CORS header from a rule
 # in the Cloudflare dashboard; naming it here as well would send it twice.)
-# auth.md, how an agent gets a credential, is markdown, and agents ask for it
-# as text/markdown.
-/auth.md
+#
+# Markdown goes out as text/markdown, which is what agents ask for: auth.md,
+# how an agent gets a credential, and each content page's markdown version
+# (index.md, monitor.md, whitepaper.md, integrate.md, terminal.md, written by
+# scripts/page-markdown.mjs). The Worker also answers a page asked for with
+# Accept: text/markdown with its file, these headers included. Content-Signal
+# is robots.txt's: search, AI input and AI training are all welcome.
+/*.md
   Content-Type: text/markdown; charset=utf-8
   Access-Control-Allow-Origin: *
+  Content-Signal: search=yes, ai-input=yes, ai-train=yes
 /llms.txt
   Content-Type: text/plain; charset=utf-8
   Access-Control-Allow-Origin: *
