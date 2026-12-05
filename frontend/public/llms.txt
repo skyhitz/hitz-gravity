@@ -33,6 +33,7 @@ Each page is plain markdown at these links; the same pages as a website are at h
 - [Security review](https://docs.skyhitz.io/security/audit.md)
 - [Legal disclosure](https://docs.skyhitz.io/legal.md)
 - [Questions and answers](https://skyhitz.io/#questions): what the protocol is, fees, the Event Horizon, vaulting, admin powers, known limits
+- [This site's home page in markdown](https://skyhitz.io/index.md): also [Monitor](https://skyhitz.io/monitor.md), [the whitepaper](https://skyhitz.io/whitepaper.md), [Integrate](https://skyhitz.io/integrate.md) and [HITZ Terminal](https://skyhitz.io/terminal.md). Each of those pages also answers a request with `Accept: text/markdown` with its file
 
 ## Optional
 

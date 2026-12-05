@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { FAQS } from "../app/lib/faq.ts";
-import { HITZ_CONTRACT, HOME_DESCRIPTION, HOME_TITLE, INDEXED_PAGES, SITE_URL, VAULT_CONTRACT, pageUrl } from "../app/lib/site.ts";
+import { HITZ_CONTRACT, HOME_DESCRIPTION, HOME_TITLE, INDEXED_PAGES, MARKDOWN_PAGES, SITE_URL, VAULT_CONTRACT, pageUrl } from "../app/lib/site.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -34,6 +34,25 @@ function headerRules() {
     }
   }
   return rules;
+}
+
+/**
+ * The headers Cloudflare sends with the file at `path`: every rule whose
+ * pattern matches it, in file order, with a header that several rules set
+ * joined with ", ", as Cloudflare sends it. In a pattern, * matches any run
+ * of characters and :name one path segment.
+ */
+function effectiveHeaders(path) {
+  const headers = {};
+  for (const [pattern, rule] of Object.entries(headerRules())) {
+    const source = pattern
+      .split("*")
+      .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:\w+/g, "[^/]+"))
+      .join(".*");
+    if (!new RegExp(`^${source}$`).test(path)) continue;
+    for (const [name, value] of Object.entries(rule)) headers[name] = headers[name] ? `${headers[name]}, ${value}` : value;
+  }
+  return headers;
 }
 
 /** A Content-Security-Policy value as { directive: [sources] }. */
@@ -94,10 +113,22 @@ test("the policy lets the page reach the RPC endpoint the code reads from", () =
 
 test("auth.md is served as markdown that any origin can read", () => {
   // Cloudflare guesses a type from the extension; agents and the authMd check ask for text/markdown.
-  const rule = headerRules()["/auth.md"];
-  assert.ok(rule, "public/_headers needs a rule for /auth.md");
-  assert.equal(rule["Content-Type"], "text/markdown; charset=utf-8");
-  assert.equal(rule["Access-Control-Allow-Origin"], "*");
+  // Exactly these values: a header that two matching rules both set goes out twice, joined.
+  const headers = effectiveHeaders("/auth.md");
+  assert.equal(headers["Content-Type"], "text/markdown; charset=utf-8");
+  assert.equal(headers["Access-Control-Allow-Origin"], "*");
+});
+
+test("every page's markdown file is served as markdown, readable anywhere, with robots.txt's content signals", () => {
+  const signals = robots().groups.find((group) => group.agents.includes("*")).signals;
+  for (const file of new Set(Object.values(MARKDOWN_PAGES))) {
+    const headers = effectiveHeaders(file);
+    assert.equal(headers["Content-Type"], "text/markdown; charset=utf-8", file);
+    assert.equal(headers["Access-Control-Allow-Origin"], "*", file);
+    assert.ok(headers["Content-Signal"], `${file} is sent without a Content-Signal`);
+    const sent = Object.fromEntries(headers["Content-Signal"].split(",").map((pair) => pair.split("=").map((part) => part.trim())));
+    assert.deepEqual(sent, signals, `${file}: the Content-Signal robots.txt gives everyone`);
+  }
 });
 
 test("fingerprinted build output is cached for a year, pages are not", () => {
@@ -188,6 +219,15 @@ test("llms.txt names both contracts and the ways to trade", () => {
   assert.ok(text.includes(VAULT_CONTRACT));
   for (const url of ["https://skyhitz.io/mcp", "https://skyhitz.io/api/v1", "https://skyhitz.io/api/v1/openapi.json", "https://skyhitz.io/auth.md", "https://docs.skyhitz.io/llms-full.txt"]) {
     assert.ok(text.includes(url), `${url} isn't linked`);
+  }
+});
+
+test("llms.txt names the markdown versions, and only ones the build writes", () => {
+  const text = read("public/llms.txt");
+  const files = new Set(Object.values(MARKDOWN_PAGES));
+  for (const file of files) assert.ok(text.includes(`${SITE_URL}${file}`), `${SITE_URL}${file} isn't named`);
+  for (const [url] of text.matchAll(/https:\/\/skyhitz\.io\/[^\s)]*\.md\b/g)) {
+    assert.ok(files.has(new URL(url).pathname) || served(url), `${url} is neither a page's markdown nor a file the site serves`);
   }
 });
 

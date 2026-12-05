@@ -69,7 +69,7 @@ test("links are absolute and there is no HTML", () => {
 
 test("no dashes in the text we write", () => {
   for (const [file, text] of Object.entries(files)) {
-    assert.doesNotMatch(text, /[—–]/, file);
+    assert.doesNotMatch(text, /[—–]/, `${file}: house style is no em or en dashes`);
   }
 });
 
