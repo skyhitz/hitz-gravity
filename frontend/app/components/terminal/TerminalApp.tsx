@@ -122,6 +122,7 @@ export default function TerminalApp() {
 
         {signedIn && me ? <KeysAndHooks me={me} onChange={refresh} /> : null}
 
+        {/* This section's paragraph is written a second time in lib/page-markdown.ts, the page's markdown version: change both. */}
         <section id="api" className="space-y-3 scroll-mt-16">
           <p className="text-muted text-xs uppercase tracking-[0.18em]">Developer API</p>
           <h2 className="text-2xl font-semibold tracking-tight">The same data, from your code</h2>

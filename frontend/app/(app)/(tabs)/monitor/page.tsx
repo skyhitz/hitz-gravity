@@ -3,6 +3,9 @@
  * vault's liquidity, traction, Total Mass and the Event Horizon, and the
  * registry, live from the chain (components/MonitorPanel.tsx).
  *
+ * lib/page-markdown.ts describes the page for agents, panel by panel: change
+ * it when a panel comes or goes.
+ *
  * House style: no em-dashes. Use commas or periods.
  */
 

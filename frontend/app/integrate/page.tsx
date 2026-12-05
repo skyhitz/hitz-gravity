@@ -3,6 +3,10 @@
  * Vault without writing contract code: the MCP server, the HTTP API
  * (functions/api/v1.ts, functions/api/mcp.ts) and the contract itself.
  *
+ * The lists and code samples are in lib/integrate.ts. The sentences between
+ * them are written a second time in lib/page-markdown.ts, the page's markdown
+ * version for agents: change both.
+ *
  * House style: no em-dashes. Use commas or periods.
  */
 import type { Metadata } from "next";
