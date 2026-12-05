@@ -131,6 +131,21 @@ test("every page's markdown file is served as markdown, readable anywhere, with 
   }
 });
 
+test("a page's markdown carries the page's Link headers, so an agent that asks for markdown still finds the API catalog", () => {
+  // The Worker answers a page asked for in markdown with its .md file, and that
+  // file gets its own _headers rules, not the page's: a Link set for the page
+  // has to be set for its file too.
+  for (const [page, file] of Object.entries(MARKDOWN_PAGES)) {
+    const sent = links(effectiveHeaders(file)["Link"]);
+    for (const { rel, target } of links(effectiveHeaders(page)["Link"])) {
+      assert.ok(
+        sent.some((link) => link.rel === rel && link.target === target),
+        `${file} is sent without ${page}'s Link to ${target} (rel="${rel}")`
+      );
+    }
+  }
+});
+
 test("fingerprinted build output is cached for a year, pages are not", () => {
   const rules = headerRules();
   assert.equal(rules["/_next/static/*"]["Cache-Control"], "public, max-age=31536000, immutable");
