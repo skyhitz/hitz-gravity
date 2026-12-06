@@ -66,9 +66,11 @@ export function ResistanceCard({ version, paid, plans }: { version: number; paid
       <header className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 px-3 sm:px-4 py-2.5 border-b border-border-soft">
         <div className="min-w-0 flex-1 basis-64">
           <h2 id="lolr-title" className="text-[11px] font-semibold tracking-[0.14em] uppercase">
-            Line of least resistance <span className="text-muted font-normal">· XLM, the next 72 hours</span>
+            Line of least resistance <span className="hidden sm:inline text-muted font-normal">· XLM, the next 72 hours</span>
           </h2>
-          <p className="text-[11px] text-muted">Which way five sources lean, what carries the call, and how every call has turned out.</p>
+          <p className="text-[11px] text-muted">
+            <span className="sm:hidden">XLM, the next 72 hours. </span>Which way five sources lean, what carries the call, and how every call has turned out.
+          </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {res?.ok ? (
@@ -129,8 +131,8 @@ function TheCall({ v, call, late, upgrade }: { v: ResistanceView; call: Recorded
   return (
     <div className="min-w-0 flex flex-col items-center text-center">
       <Meter model={v.model} score={call.score} word={word} now={mark} />
-      <p className="mt-1 text-[10px] uppercase tracking-[0.18em] text-muted">{late ? "The latest call whose 72 hours are over" : "The call"}</p>
-      <p className="text-3xl font-semibold tracking-tight leading-tight" style={{ color: zone.color }}>
+      <p className="mt-2 text-[10px] uppercase tracking-[0.18em] text-muted">{late ? "The latest call whose 72 hours are over" : "The call"}</p>
+      <p className="mt-0.5 text-2xl font-semibold tracking-tight leading-tight" style={{ color: zone.color }}>
         {word}
       </p>
       <p className="font-mono text-[12px] text-muted tabular-nums">
@@ -190,62 +192,69 @@ function TheCall({ v, call, late, upgrade }: { v: ResistanceView; call: Recorded
 }
 
 const CX = 120;
-const CY = 118;
-const R = 86;
-const BAND = 24;
+const CY = 112;
+const R = 88;
+/** A hairline instrument: the arc's width, and half the gap between two zones (degrees). */
+const ARC = 6;
+const GAP = 1.1;
+/** The site's inks: the unlit zones are the border tone, the needle and hub the foreground, the card behind them. */
+const TRACK = "#2a2a2c";
+const INK = "#f5f5f7";
+const QUIET = "#8e8e93";
+const SURFACE = "#141416";
 const rad = (deg: number) => (deg * Math.PI) / 180;
 const at = (r: number, deg: number) => [CX + r * Math.sin(rad(deg)), CY - r * Math.cos(rad(deg))] as const;
+const pts = (...xy: (readonly [number, number])[]) => xy.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
 const arc = (r: number, a0: number, a1: number) => {
   const [x0, y0] = at(r, a0);
   const [x1, y1] = at(r, a1);
   return `M${x0.toFixed(2)},${y0.toFixed(2)}A${r},${r} 0 0 1 ${x1.toFixed(2)},${y1.toFixed(2)}`;
 };
-/** The dial's dark face, just inside the zones. */
-const FACE = R - BAND / 2 - 5;
-/** Each zone's arc is cut short by its round cap and a gap, so the five read as separate rounded segments. */
-const CAP = (BAND / 2 / R) * (180 / Math.PI) + 1.6;
 
-/** A half dial in five zones, a white needle at the call's score, a red-orange hub; a tick marks the vote now when it differs. */
+/**
+ * A thin half dial in five zones with only the call's zone lit, a hairline needle at the call's score on a small
+ * neutral hub, and a small mark outside the arc for the vote now when it differs. The needle's position and the
+ * call's word below say what the lit zone says, so it reads without color.
+ */
 function Meter({ model, score, word, now }: { model: ModelInfo; score: number; word: string; now: { angle: number; word: string; score: number } | null }) {
   const angle = needleAngle(score, model);
-  const [tip0, tip1] = at(R - 4, angle);
-  const [b0x, b0y] = at(7, angle - 90);
-  const [b1x, b1y] = at(7, angle + 90);
+  const lit = zoneIndex(score, model);
   const label = `Meter: ${word}, score ${signed(score)} on a dial from strong down to strong up${now ? `; the vote now is ${now.word}, ${signed(now.score)}` : ""}.`;
+  const edge = R + ARC / 2;
   return (
-    <svg viewBox="0 0 240 132" className="w-full max-w-[300px]" role="img" aria-label={label}>
+    <svg viewBox="0 0 240 130" className="w-full max-w-[280px]" role="img" aria-label={label}>
       <title>{label}</title>
-      <path d={`M${CX - FACE},${CY} A${FACE},${FACE} 0 0 1 ${CX + FACE},${CY} Z`} fill="#0e0e10" />
       {ZONES.map((z, i) => (
-        <path key={z.key} d={arc(R, -90 + 36 * i + CAP, -90 + 36 * (i + 1) - CAP)} stroke={z.color} strokeWidth={BAND} strokeLinecap="round" fill="none">
+        <path key={z.key} d={arc(R, -90 + 36 * i + GAP, -90 + 36 * (i + 1) - GAP)} stroke={i === lit ? z.color : TRACK} strokeWidth={ARC} fill="none">
           <title>{z.label}</title>
         </path>
       ))}
       {now ? (
         <g>
-          <line
-            x1={at(R + BAND / 2 + 2, now.angle)[0]}
-            y1={at(R + BAND / 2 + 2, now.angle)[1]}
-            x2={at(R + BAND / 2 + 11, now.angle)[0]}
-            y2={at(R + BAND / 2 + 11, now.angle)[1]}
-            stroke="#f5f5f7"
-            strokeWidth={2.5}
-            strokeLinecap="round"
-          />
-          <text x={at(R + BAND / 2 + 19, now.angle)[0]} y={at(R + BAND / 2 + 19, now.angle)[1]} fill="#8e8e93" fontSize={9} textAnchor="middle" dominantBaseline="middle">
-            now
+          <polygon points={pts(at(edge + 2, now.angle), at(edge + 8, now.angle - 2.6), at(edge + 8, now.angle + 2.6))} fill={QUIET} />
+          <text
+            x={at(edge + 16, now.angle)[0]}
+            y={at(edge + 16, now.angle)[1]}
+            fill={QUIET}
+            fontSize={7.5}
+            letterSpacing={1}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            className="font-mono"
+          >
+            NOW
           </text>
         </g>
       ) : null}
-      <text x={CX - R} y={CY + 12} fill="#8e8e93" fontSize={9} textAnchor="middle" letterSpacing={1}>
+      <text x={CX - R} y={CY + 13} fill={QUIET} fontSize={8} letterSpacing={1.2} textAnchor="middle">
         DOWN
       </text>
-      <text x={CX + R} y={CY + 12} fill="#8e8e93" fontSize={9} textAnchor="middle" letterSpacing={1}>
+      <text x={CX + R} y={CY + 13} fill={QUIET} fontSize={8} letterSpacing={1.2} textAnchor="middle">
         UP
       </text>
-      <polygon points={`${tip0.toFixed(2)},${tip1.toFixed(2)} ${b0x.toFixed(2)},${b0y.toFixed(2)} ${b1x.toFixed(2)},${b1y.toFixed(2)}`} fill="#f5f5f7" />
-      <circle cx={CX} cy={CY} r={11} fill="#ff4f2b" />
-      <circle cx={CX} cy={CY} r={4} fill="#141416" />
+      <polygon points={pts(at(R - 11, angle), at(2.2, angle - 90), at(2.2, angle + 90))} fill={INK} />
+      <circle cx={CX} cy={CY} r={5} fill={INK} />
+      <circle cx={CX} cy={CY} r={2} fill={SURFACE} />
     </svg>
   );
 }
@@ -302,7 +311,7 @@ function WeightLine({ r, max, live, late, upgrade }: { r: WeightRow; max: number
         <span className="text-[12px] truncate">
           {r.name} <span className="text-muted font-mono text-[11px]">×{r.weight}</span>
         </span>
-        <span className="relative h-3 w-full sm:w-[150px] order-last col-span-2 sm:order-none sm:col-span-1 rounded-sm bg-border-soft" aria-hidden>
+        <span className="relative h-2 w-full sm:w-[150px] order-last col-span-2 sm:order-none sm:col-span-1 rounded-sm bg-border-soft" aria-hidden>
           <span className="absolute inset-y-[-3px] left-1/2 w-px bg-muted-soft" />
           {r.side ? (
             <span
@@ -357,9 +366,9 @@ function WeightLine({ r, max, live, late, upgrade }: { r: WeightRow; max: number
 
 // ─── Accuracy through time ────────────────────────────────────────────────────
 
-function Tile({ k, v, s, note, strong = false }: { k: string; v: string; s: string; note?: string; strong?: boolean }) {
+function Tile({ k, v, s, note, strong = false, className = "" }: { k: string; v: string; s: string; note?: string; strong?: boolean; className?: string }) {
   return (
-    <div className="px-3 py-2 border-r border-b border-border-soft min-w-0">
+    <div className={`px-3 py-2 border-r border-b border-border-soft min-w-0 ${className}`}>
       <p className="text-[10px] uppercase tracking-[0.14em] text-muted truncate">{k}</p>
       <p className={`font-mono text-[18px] tabular-nums leading-tight ${strong ? "text-foreground" : "text-foreground/85"}`}>{v}</p>
       <p className="text-[11px] text-muted">{s}</p>
@@ -384,8 +393,8 @@ function AccuracySection({ v }: { v: ResistanceView }) {
         </p>
       </div>
       <div className="border border-border-soft rounded-md overflow-hidden">
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 -mr-px -mb-px">
-          <Tile k="Hit rate" v={s.hit.value} s={s.hit.sub} note="Up and down calls whose level came first" strong />
+        <div className="grid grid-cols-2 lg:grid-cols-5 -mr-px -mb-px">
+          <Tile k="Hit rate" v={s.hit.value} s={s.hit.sub} note="Up and down calls whose level came first" strong className="col-span-2 lg:col-span-1" />
           <Tile k="Trend rule alone" v={s.trend.value} s={s.trend.sub} note="Its own direction, on the same days and levels" />
           <Tile k="Base rate" v={s.base.value} s={s.base.sub} note="What always calling that side would have scored" />
           <Tile k="Coin flip" v="50%" s="The bar to beat" note="Each level about as likely to come first" />
@@ -424,7 +433,7 @@ function AccuracySection({ v }: { v: ResistanceView }) {
                 ) : (
                   <li key={src.key} className="grid grid-cols-[8.5rem_1fr] gap-2">
                     <span className="text-muted truncate">{src.name}</span>
-                    <span className="text-muted-soft">No up or down vote on a scored day yet</span>
+                    <span className="text-muted-soft">No vote on a scored day yet</span>
                   </li>
                 );
               })}

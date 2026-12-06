@@ -151,10 +151,10 @@ export interface ResistanceView {
 // ─── The meter ────────────────────────────────────────────────────────────────
 
 /**
- * Five equal zones, as in Alejo's reference: red, orange, amber, olive, green. Checked with the dataviz palette
- * validator on the card's surface (#141416): neighbors differ by 16.9 or more in full color and 8.2 or more under
- * each color blindness. Color is never alone: each zone is named, the needle's position and the call's word say the
- * same.
+ * Five equal zones, as in Alejo's reference: red, orange, amber, olive, green. The meter lights only the call's zone
+ * on a gray arc; the weights reuse the down and up colors. Checked with the dataviz palette validator on the card's
+ * surface (#141416): neighbors differ by 16.9 or more in full color and 8.2 or more under each color blindness.
+ * Color is never alone: each zone is named, the needle's position and the call's word say the same.
  */
 export const ZONES = [
   { key: "strong_down", label: "Strong down", color: "#e5382e" },
