@@ -1,0 +1,4052 @@
+{
+ "note": "The data worker's answer to GET /api/terminal/data/resistance at 18:00 UTC on Dec 6, 2026: H55's production record (34 calls), with the vote now computed on a synthetic falling market (stellar-arbitrage src/services/__tests__/terminalResistance.test.ts). paid: Trader and up; free: the Free plan, 72 hours back.",
+ "paid": {
+  "model": {
+   "id": "v1",
+   "name": "Line of least resistance",
+   "version": 1,
+   "test": "H55",
+   "status": "paper test",
+   "statusNote": "Recorded every day since the Nov 2, 2026 close and scored 72 hours later. Its registered test takes the calls through Jan 31, 2027, and its rule stays frozen until then.",
+   "since": "2026-11-02",
+   "testEnds": "2027-01-31",
+   "scoredAfter": "2027-02-07",
+   "horizonHours": 72,
+   "callMargin": 2,
+   "strong": 4,
+   "range": {
+    "up": 5,
+    "down": 5
+   },
+   "rule": "Five sources vote with fixed weights. The call is up when the up weight beats the down weight by 2 or more, down the same way, otherwise neutral. Its two levels sit half a 3-day standard deviation above and below the price (between 0.5% and 5%), and the call is scored by which level the price touches first within 72 hours.",
+   "sources": [
+    {
+     "key": "trend",
+     "name": "Trend rule",
+     "weight": 2,
+     "votes": [
+      "up",
+      "down"
+     ],
+     "what": "In XLM above its 40-day average band, out below it; a 3-sigma day holds it for up to 14 days",
+     "tested": "The research's benchmark. Its own 72-hour call was close to chance on 15 other coins."
+    },
+    {
+     "key": "ma200",
+     "name": "200-day average",
+     "weight": 1,
+     "votes": [
+      "up",
+      "down"
+     ],
+     "what": "The price above or below its 200-day average: the long-term regime",
+     "tested": "No better than chance on 15 other coins."
+    },
+    {
+     "key": "stretch",
+     "name": "Stretch",
+     "weight": 1,
+     "votes": [
+      "down"
+     ],
+     "what": "15% or more above the 200-day average, where spikes have tended to revert",
+     "tested": "Failed on 15 other coins."
+    },
+    {
+     "key": "squeeze",
+     "name": "Short squeeze",
+     "weight": 1,
+     "votes": [
+      "up"
+     ],
+     "what": "A short squeeze yesterday or the day before: short liquidations in the top 5% of the year",
+     "tested": "A lead on XLM alone; failed on 15 other coins."
+    },
+    {
+     "key": "leverage",
+     "name": "Leverage and pressure",
+     "weight": 1,
+     "votes": [
+      "up",
+      "down"
+     ],
+     "what": "Accounts long, funding, takers, order books and whale flows: a side when two or more lean the same way",
+     "tested": "None of the five has called direction in a test yet."
+    }
+   ]
+  },
+  "models": [
+   {
+    "id": "v1",
+    "name": "Line of least resistance",
+    "version": 1,
+    "status": "paper test",
+    "since": "2026-11-02"
+   }
+  ],
+  "asOf": 1796580000000,
+  "callsUntil": 1796580000000,
+  "call": {
+   "day": "2026-12-05",
+   "madeAt": 1796559949000,
+   "endsAt": 1796819149000,
+   "price": 0.117635,
+   "direction": "up",
+   "score": 2,
+   "trend": "up",
+   "distance": 0.03657992935845216,
+   "upLevel": 0.1220177516639811,
+   "downLevel": 0.11340967225086881,
+   "votes": [
+    {
+     "key": "trend",
+     "weight": 2,
+     "vote": "up"
+    },
+    {
+     "key": "ma200",
+     "weight": 1,
+     "vote": "down"
+    },
+    {
+     "key": "stretch",
+     "weight": 1,
+     "vote": "none"
+    },
+    {
+     "key": "squeeze",
+     "weight": 1,
+     "vote": "up"
+    },
+    {
+     "key": "leverage",
+     "weight": 1,
+     "vote": "neutral"
+    }
+   ],
+   "outcome": null,
+   "touchedAt": null,
+   "scoredAt": null,
+   "result": "pending",
+   "trendResult": "pending",
+   "sampleDay": true
+  },
+  "record": [
+   {
+    "day": "2026-11-02",
+    "madeAt": 1793708700000,
+    "endsAt": 1793967900000,
+    "price": 0.16449131649869186,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.025065581512030716,
+    "upLevel": 0.16866649504214815,
+    "downLevel": 0.1604194905260315,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1793752007974,
+    "scoredAt": 1793967900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-03",
+    "madeAt": 1793795100000,
+    "endsAt": 1794054300000,
+    "price": 0.16257315037135345,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024014428711702573,
+    "upLevel": 0.16652450659111637,
+    "downLevel": 0.1587155534203917,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1793803908801,
+    "scoredAt": 1794054300000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-04",
+    "madeAt": 1793881500000,
+    "endsAt": 1794140700000,
+    "price": 0.165412,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024591672277032312,
+    "upLevel": 0.16953018670613734,
+    "downLevel": 0.16139385129934192,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1793890308491,
+    "scoredAt": 1794140700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-05",
+    "madeAt": 1793967900000,
+    "endsAt": 1794227100000,
+    "price": 0.15504754355014902,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.028231777067513477,
+    "upLevel": 0.1594871858558164,
+    "downLevel": 0.15073148749811388,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794080808371,
+    "scoredAt": 1794227100000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-06",
+    "madeAt": 1794054300000,
+    "endsAt": 1794313500000,
+    "price": 0.152708,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.027277095945086097,
+    "upLevel": 0.15693076127783112,
+    "downLevel": 0.14859886662191496,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794174707978,
+    "scoredAt": 1794313500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-07",
+    "madeAt": 1794140700000,
+    "endsAt": 1794399900000,
+    "price": 0.1511043441921109,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026748142125392595,
+    "upLevel": 0.15520064465337982,
+    "downLevel": 0.14711615976029838,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794175008403,
+    "scoredAt": 1794399900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-08",
+    "madeAt": 1794227100000,
+    "endsAt": 1794486300000,
+    "price": 0.146833,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026803584579766653,
+    "upLevel": 0.15082186993273797,
+    "downLevel": 0.14294962593034471,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794325608266,
+    "scoredAt": 1794486300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-09",
+    "madeAt": 1794313500000,
+    "endsAt": 1794572700000,
+    "price": 0.14618828745571863,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.02676767890102876,
+    "upLevel": 0.15015425161992896,
+    "downLevel": 0.1423270747160075,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794325608266,
+    "scoredAt": 1794572700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-10",
+    "madeAt": 1794399900000,
+    "endsAt": 1794659100000,
+    "price": 0.147673,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.025901035448156917,
+    "upLevel": 0.15154784827687814,
+    "downLevel": 0.14389722570760624,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1794412608010,
+    "scoredAt": 1794659100000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-11",
+    "madeAt": 1794486300000,
+    "endsAt": 1794745500000,
+    "price": 0.14514096896997125,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.02484296225705524,
+    "upLevel": 0.1487918623194881,
+    "downLevel": 0.14157965728198993,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1794516109701,
+    "scoredAt": 1794745500000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-12",
+    "madeAt": 1794572700000,
+    "endsAt": 1794831900000,
+    "price": 0.14836101009787744,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024980732261265945,
+    "upLevel": 0.15211385603135938,
+    "downLevel": 0.1447007517364149,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794622307648,
+    "scoredAt": 1794831900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-13",
+    "madeAt": 1794659100000,
+    "endsAt": 1794918300000,
+    "price": 0.143339,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024404857693164687,
+    "upLevel": 0.14688020342052768,
+    "downLevel": 0.13988317310655712,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794670007730,
+    "scoredAt": 1794918300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-14",
+    "madeAt": 1794745500000,
+    "endsAt": 1795004700000,
+    "price": 0.139836,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026741721151592148,
+    "upLevel": 0.14362590374330672,
+    "downLevel": 0.13614610168753255,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794845808344,
+    "scoredAt": 1795004700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-15",
+    "madeAt": 1794831900000,
+    "endsAt": 1795091100000,
+    "price": 0.137183,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028213671571557564,
+    "upLevel": 0.14110855284126597,
+    "downLevel": 0.13336665361574382,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1794957108520,
+    "scoredAt": 1795091100000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-16",
+    "madeAt": 1794918300000,
+    "endsAt": 1795177500000,
+    "price": 0.13978467394223842,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02826196107159428,
+    "upLevel": 0.14379161830355242,
+    "downLevel": 0.1358893884057161,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795042307685,
+    "scoredAt": 1795177500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-17",
+    "madeAt": 1795004700000,
+    "endsAt": 1795263900000,
+    "price": 0.140607,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02868944305648183,
+    "upLevel": 0.14469935958599092,
+    "downLevel": 0.13663037974436254,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795040207596,
+    "scoredAt": 1795263900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-18",
+    "madeAt": 1795091100000,
+    "endsAt": 1795350300000,
+    "price": 0.138359,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02880465204165652,
+    "upLevel": 0.1424023367439661,
+    "downLevel": 0.13443046875992462,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795102908170,
+    "scoredAt": 1795350300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-19",
+    "madeAt": 1795177500000,
+    "endsAt": 1795436700000,
+    "price": 0.131391,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028605099506288343,
+    "upLevel": 0.13520372433153685,
+    "downLevel": 0.1276857939110276,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795188107804,
+    "scoredAt": 1795436700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-20",
+    "madeAt": 1795263900000,
+    "endsAt": 1795523100000,
+    "price": 0.12627166686056848,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028808651158616087,
+    "upLevel": 0.12996228893883147,
+    "downLevel": 0.1226858497333092,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1795442508289,
+    "scoredAt": 1795523100000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-21",
+    "madeAt": 1795350300000,
+    "endsAt": 1795609500000,
+    "price": 0.12963,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02848504060673729,
+    "upLevel": 0.13337560947136187,
+    "downLevel": 0.12598957910372738,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795401108357,
+    "scoredAt": 1795609500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-22",
+    "madeAt": 1795436700000,
+    "endsAt": 1795695900000,
+    "price": 0.128702,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028484303924918093,
+    "upLevel": 0.1324206977128991,
+    "downLevel": 0.1250877324322275,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1795442508289,
+    "scoredAt": 1795695900000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-23",
+    "madeAt": 1795523100000,
+    "endsAt": 1795782300000,
+    "price": 0.126331,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028842159916132953,
+    "upLevel": 0.13002771323966755,
+    "downLevel": 0.12273938503850601,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795540009246,
+    "scoredAt": 1795782300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-24",
+    "madeAt": 1795609500000,
+    "endsAt": 1795868700000,
+    "price": 0.121764,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.029369377684949575,
+    "upLevel": 0.12539316520548124,
+    "downLevel": 0.11823987114213061,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1795629109257,
+    "scoredAt": 1795868700000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-25",
+    "madeAt": 1795695900000,
+    "endsAt": 1795955100000,
+    "price": 0.12747,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.029954361390834593,
+    "upLevel": 0.13134604485545695,
+    "downLevel": 0.12370833790907965,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795859209012,
+    "scoredAt": 1795955149000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-26",
+    "madeAt": 1795782300000,
+    "endsAt": 1796041500000,
+    "price": 0.129835,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.029822388634005267,
+    "upLevel": 0.13376530406748524,
+    "downLevel": 0.12602017647637165,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795791408086,
+    "scoredAt": 1796041500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-27",
+    "madeAt": 1795868700000,
+    "endsAt": 1796127900000,
+    "price": 0.12395076392794067,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.029675152879169876,
+    "upLevel": 0.12768414211290172,
+    "downLevel": 0.1203265466179426,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795948007625,
+    "scoredAt": 1796127949000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-28",
+    "madeAt": 1795955149000,
+    "endsAt": 1796214349000,
+    "price": 0.121501,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028649070423588944,
+    "upLevel": 0.1250322324450948,
+    "downLevel": 0.11806949865893684,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1796091709296,
+    "scoredAt": 1796217900000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-29",
+    "madeAt": 1796041500000,
+    "endsAt": 1796300700000,
+    "price": 0.12265345046469038,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026843403874931653,
+    "upLevel": 0.12599047474025793,
+    "downLevel": 0.11940481168841303,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1796093808636,
+    "scoredAt": 1796300700000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-30",
+    "madeAt": 1796127949000,
+    "endsAt": 1796387149000,
+    "price": 0.12618174376513927,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.027215975885360205,
+    "upLevel": 0.12966306191156476,
+    "downLevel": 0.12279389538456659,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1796174208622,
+    "scoredAt": 1796390749000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-12-01",
+    "madeAt": 1796214300000,
+    "endsAt": 1796473500000,
+    "price": 0.123387,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.027221350515338655,
+    "upLevel": 0.12679189342460712,
+    "downLevel": 0.12007354222573141,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1796275307611,
+    "scoredAt": 1796473549000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-12-02",
+    "madeAt": 1796300700000,
+    "endsAt": 1796559900000,
+    "price": 0.11269,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.027020125419732678,
+    "upLevel": 0.11577640771877167,
+    "downLevel": 0.10968587081097537,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1796307108834,
+    "scoredAt": 1796559949000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-12-03",
+    "madeAt": 1796387100000,
+    "endsAt": 1796646300000,
+    "price": 0.112908,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.0271979986236627,
+    "upLevel": 0.11602101360136687,
+    "downLevel": 0.10987851310971315,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": null,
+    "touchedAt": null,
+    "scoredAt": null,
+    "result": "pending",
+    "trendResult": "pending",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-12-04",
+    "madeAt": 1796473549000,
+    "endsAt": 1796732749000,
+    "price": 0.105667,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.03165922762421405,
+    "upLevel": 0.10906585426939959,
+    "downLevel": 0.10237406531855944,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": null,
+    "touchedAt": null,
+    "scoredAt": null,
+    "result": "pending",
+    "trendResult": "pending",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-12-05",
+    "madeAt": 1796559949000,
+    "endsAt": 1796819149000,
+    "price": 0.117635,
+    "direction": "up",
+    "score": 2,
+    "trend": "up",
+    "distance": 0.03657992935845216,
+    "upLevel": 0.1220177516639811,
+    "downLevel": 0.11340967225086881,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "up"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "up"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": null,
+    "touchedAt": null,
+    "scoredAt": null,
+    "result": "pending",
+    "trendResult": "pending",
+    "sampleDay": true
+   }
+  ],
+  "accuracy": {
+   "recorded": 34,
+   "scored": 31,
+   "pending": 3,
+   "first": "2026-11-02",
+   "last": "2026-12-05",
+   "hit": {
+    "right": 21,
+    "n": 31,
+    "share": 0.6774193548387096
+   },
+   "trend": {
+    "right": 21,
+    "n": 31,
+    "share": 0.6774193548387096
+   },
+   "baseRate": {
+    "up": 10,
+    "down": 21,
+    "n": 31
+   },
+   "sample": {
+    "through": "2027-01-31",
+    "days": [
+     "2026-11-02",
+     "2026-11-05",
+     "2026-11-08",
+     "2026-11-11",
+     "2026-11-14",
+     "2026-11-17",
+     "2026-11-20",
+     "2026-11-23",
+     "2026-11-26",
+     "2026-11-29",
+     "2026-12-02"
+    ],
+    "n": 11,
+    "right": 7,
+    "share": 0.6363636363636364,
+    "p": 0.2744140625,
+    "trendRight": 7,
+    "trendShare": 0.6363636363636364,
+    "rule1": false,
+    "rule2": false,
+    "outcome": "rule1_fails"
+   },
+   "byDirection": {
+    "up": {
+     "right": 0,
+     "n": 0,
+     "share": null
+    },
+    "down": {
+     "right": 21,
+     "n": 31,
+     "share": 0.6774193548387096
+    }
+   },
+   "neutral": {
+    "calls": 0,
+    "upFirst": 0,
+    "downFirst": 0
+   },
+   "outcomes": {
+    "up": 10,
+    "down": 21,
+    "neither": 0,
+    "gap": 0
+   },
+   "sources": {
+    "trend": {
+     "votes": 31,
+     "withOutcome": 21,
+     "share": 0.6774193548387096
+    },
+    "ma200": {
+     "votes": 31,
+     "withOutcome": 21,
+     "share": 0.6774193548387096
+    },
+    "leverage": {
+     "votes": 14,
+     "withOutcome": 4,
+     "share": 0.2857142857142857
+    }
+   },
+   "byScore": [
+    {
+     "score": -3,
+     "right": 11,
+     "n": 17,
+     "share": 0.6470588235294118
+    },
+    {
+     "score": -2,
+     "right": 10,
+     "n": 14,
+     "share": 0.7142857142857143
+    }
+   ],
+   "series": [
+    {
+     "day": "2026-11-02",
+     "madeAt": 1793708700000,
+     "right": 1,
+     "n": 1,
+     "share": 1,
+     "trendRight": 1,
+     "trendShare": 1
+    },
+    {
+     "day": "2026-11-03",
+     "madeAt": 1793795100000,
+     "right": 1,
+     "n": 2,
+     "share": 0.5,
+     "trendRight": 1,
+     "trendShare": 0.5
+    },
+    {
+     "day": "2026-11-04",
+     "madeAt": 1793881500000,
+     "right": 2,
+     "n": 3,
+     "share": 0.6666666666666666,
+     "trendRight": 2,
+     "trendShare": 0.6666666666666666
+    },
+    {
+     "day": "2026-11-05",
+     "madeAt": 1793967900000,
+     "right": 3,
+     "n": 4,
+     "share": 0.75,
+     "trendRight": 3,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-06",
+     "madeAt": 1794054300000,
+     "right": 4,
+     "n": 5,
+     "share": 0.8,
+     "trendRight": 4,
+     "trendShare": 0.8
+    },
+    {
+     "day": "2026-11-07",
+     "madeAt": 1794140700000,
+     "right": 5,
+     "n": 6,
+     "share": 0.8333333333333334,
+     "trendRight": 5,
+     "trendShare": 0.8333333333333334
+    },
+    {
+     "day": "2026-11-08",
+     "madeAt": 1794227100000,
+     "right": 6,
+     "n": 7,
+     "share": 0.8571428571428571,
+     "trendRight": 6,
+     "trendShare": 0.8571428571428571
+    },
+    {
+     "day": "2026-11-09",
+     "madeAt": 1794313500000,
+     "right": 7,
+     "n": 8,
+     "share": 0.875,
+     "trendRight": 7,
+     "trendShare": 0.875
+    },
+    {
+     "day": "2026-11-10",
+     "madeAt": 1794399900000,
+     "right": 7,
+     "n": 9,
+     "share": 0.7777777777777778,
+     "trendRight": 7,
+     "trendShare": 0.7777777777777778
+    },
+    {
+     "day": "2026-11-11",
+     "madeAt": 1794486300000,
+     "right": 7,
+     "n": 10,
+     "share": 0.7,
+     "trendRight": 7,
+     "trendShare": 0.7
+    },
+    {
+     "day": "2026-11-12",
+     "madeAt": 1794572700000,
+     "right": 8,
+     "n": 11,
+     "share": 0.7272727272727273,
+     "trendRight": 8,
+     "trendShare": 0.7272727272727273
+    },
+    {
+     "day": "2026-11-13",
+     "madeAt": 1794659100000,
+     "right": 9,
+     "n": 12,
+     "share": 0.75,
+     "trendRight": 9,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-14",
+     "madeAt": 1794745500000,
+     "right": 10,
+     "n": 13,
+     "share": 0.7692307692307693,
+     "trendRight": 10,
+     "trendShare": 0.7692307692307693
+    },
+    {
+     "day": "2026-11-15",
+     "madeAt": 1794831900000,
+     "right": 10,
+     "n": 14,
+     "share": 0.7142857142857143,
+     "trendRight": 10,
+     "trendShare": 0.7142857142857143
+    },
+    {
+     "day": "2026-11-16",
+     "madeAt": 1794918300000,
+     "right": 11,
+     "n": 15,
+     "share": 0.7333333333333333,
+     "trendRight": 11,
+     "trendShare": 0.7333333333333333
+    },
+    {
+     "day": "2026-11-17",
+     "madeAt": 1795004700000,
+     "right": 12,
+     "n": 16,
+     "share": 0.75,
+     "trendRight": 12,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-18",
+     "madeAt": 1795091100000,
+     "right": 13,
+     "n": 17,
+     "share": 0.7647058823529411,
+     "trendRight": 13,
+     "trendShare": 0.7647058823529411
+    },
+    {
+     "day": "2026-11-19",
+     "madeAt": 1795177500000,
+     "right": 14,
+     "n": 18,
+     "share": 0.7777777777777778,
+     "trendRight": 14,
+     "trendShare": 0.7777777777777778
+    },
+    {
+     "day": "2026-11-20",
+     "madeAt": 1795263900000,
+     "right": 14,
+     "n": 19,
+     "share": 0.7368421052631579,
+     "trendRight": 14,
+     "trendShare": 0.7368421052631579
+    },
+    {
+     "day": "2026-11-21",
+     "madeAt": 1795350300000,
+     "right": 15,
+     "n": 20,
+     "share": 0.75,
+     "trendRight": 15,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-22",
+     "madeAt": 1795436700000,
+     "right": 15,
+     "n": 21,
+     "share": 0.7142857142857143,
+     "trendRight": 15,
+     "trendShare": 0.7142857142857143
+    },
+    {
+     "day": "2026-11-23",
+     "madeAt": 1795523100000,
+     "right": 16,
+     "n": 22,
+     "share": 0.7272727272727273,
+     "trendRight": 16,
+     "trendShare": 0.7272727272727273
+    },
+    {
+     "day": "2026-11-24",
+     "madeAt": 1795609500000,
+     "right": 16,
+     "n": 23,
+     "share": 0.6956521739130435,
+     "trendRight": 16,
+     "trendShare": 0.6956521739130435
+    },
+    {
+     "day": "2026-11-25",
+     "madeAt": 1795695900000,
+     "right": 17,
+     "n": 24,
+     "share": 0.7083333333333334,
+     "trendRight": 17,
+     "trendShare": 0.7083333333333334
+    },
+    {
+     "day": "2026-11-26",
+     "madeAt": 1795782300000,
+     "right": 18,
+     "n": 25,
+     "share": 0.72,
+     "trendRight": 18,
+     "trendShare": 0.72
+    },
+    {
+     "day": "2026-11-27",
+     "madeAt": 1795868700000,
+     "right": 19,
+     "n": 26,
+     "share": 0.7307692307692307,
+     "trendRight": 19,
+     "trendShare": 0.7307692307692307
+    },
+    {
+     "day": "2026-11-28",
+     "madeAt": 1795955149000,
+     "right": 19,
+     "n": 27,
+     "share": 0.7037037037037037,
+     "trendRight": 19,
+     "trendShare": 0.7037037037037037
+    },
+    {
+     "day": "2026-11-29",
+     "madeAt": 1796041500000,
+     "right": 19,
+     "n": 28,
+     "share": 0.6785714285714286,
+     "trendRight": 19,
+     "trendShare": 0.6785714285714286
+    },
+    {
+     "day": "2026-11-30",
+     "madeAt": 1796127949000,
+     "right": 20,
+     "n": 29,
+     "share": 0.6896551724137931,
+     "trendRight": 20,
+     "trendShare": 0.6896551724137931
+    },
+    {
+     "day": "2026-12-01",
+     "madeAt": 1796214300000,
+     "right": 21,
+     "n": 30,
+     "share": 0.7,
+     "trendRight": 21,
+     "trendShare": 0.7
+    },
+    {
+     "day": "2026-12-02",
+     "madeAt": 1796300700000,
+     "right": 21,
+     "n": 31,
+     "share": 0.6774193548387096,
+     "trendRight": 21,
+     "trendShare": 0.6774193548387096
+    }
+   ],
+   "hoursToTouch": {
+    "hit": 12.849895,
+    "miss": 6.863744166666667
+   }
+  },
+  "live": {
+   "at": 1796580000000,
+   "price": 0.112,
+   "priceAt": 1796579940000,
+   "priceSource": "live",
+   "direction": "down",
+   "score": -3,
+   "up": 0,
+   "down": 3,
+   "votes": [
+    {
+     "key": "trend",
+     "weight": 2,
+     "vote": "down",
+     "reading": "Out of XLM since Apr 29; back in on a close above $0.1203."
+    },
+    {
+     "key": "ma200",
+     "weight": 1,
+     "vote": "down",
+     "reading": "$0.1446; the price is 22.5% below it"
+    },
+    {
+     "key": "stretch",
+     "weight": 1,
+     "vote": "none",
+     "reading": "Not stretched (-22.5% from the 200-day average); it votes only at +15% or more"
+    },
+    {
+     "key": "squeeze",
+     "weight": 1,
+     "vote": "none",
+     "reading": "No short squeeze yesterday or the day before"
+    },
+    {
+     "key": "leverage",
+     "weight": 1,
+     "vote": "none",
+     "reading": "Too few readings for a side"
+    }
+   ],
+   "leverage": [
+    {
+     "key": "accounts",
+     "name": "Accounts long",
+     "lean": "none",
+     "reading": "No reading"
+    },
+    {
+     "key": "funding",
+     "name": "Funding",
+     "lean": "none",
+     "reading": "No reading"
+    },
+    {
+     "key": "takers",
+     "name": "Takers",
+     "lean": "none",
+     "reading": "No reading"
+    },
+    {
+     "key": "book",
+     "name": "Order books",
+     "lean": "none",
+     "reading": "No reading"
+    },
+    {
+     "key": "whales",
+     "name": "Whale flows",
+     "lean": "none",
+     "reading": "No reading"
+    }
+   ],
+   "upLevel": 0.1125614023362529,
+   "downLevel": 0.11144139766958042,
+   "distance": 0.005,
+   "sigma": 0.00008020284571130795,
+   "odds": {
+    "up": 1,
+    "down": 1,
+    "n": 257
+   }
+  }
+ },
+ "free": {
+  "model": {
+   "id": "v1",
+   "name": "Line of least resistance",
+   "version": 1,
+   "test": "H55",
+   "status": "paper test",
+   "statusNote": "Recorded every day since the Nov 2, 2026 close and scored 72 hours later. Its registered test takes the calls through Jan 31, 2027, and its rule stays frozen until then.",
+   "since": "2026-11-02",
+   "testEnds": "2027-01-31",
+   "scoredAfter": "2027-02-07",
+   "horizonHours": 72,
+   "callMargin": 2,
+   "strong": 4,
+   "range": {
+    "up": 5,
+    "down": 5
+   },
+   "rule": "Five sources vote with fixed weights. The call is up when the up weight beats the down weight by 2 or more, down the same way, otherwise neutral. Its two levels sit half a 3-day standard deviation above and below the price (between 0.5% and 5%), and the call is scored by which level the price touches first within 72 hours.",
+   "sources": [
+    {
+     "key": "trend",
+     "name": "Trend rule",
+     "weight": 2,
+     "votes": [
+      "up",
+      "down"
+     ],
+     "what": "In XLM above its 40-day average band, out below it; a 3-sigma day holds it for up to 14 days",
+     "tested": "The research's benchmark. Its own 72-hour call was close to chance on 15 other coins."
+    },
+    {
+     "key": "ma200",
+     "name": "200-day average",
+     "weight": 1,
+     "votes": [
+      "up",
+      "down"
+     ],
+     "what": "The price above or below its 200-day average: the long-term regime",
+     "tested": "No better than chance on 15 other coins."
+    },
+    {
+     "key": "stretch",
+     "name": "Stretch",
+     "weight": 1,
+     "votes": [
+      "down"
+     ],
+     "what": "15% or more above the 200-day average, where spikes have tended to revert",
+     "tested": "Failed on 15 other coins."
+    },
+    {
+     "key": "squeeze",
+     "name": "Short squeeze",
+     "weight": 1,
+     "votes": [
+      "up"
+     ],
+     "what": "A short squeeze yesterday or the day before: short liquidations in the top 5% of the year",
+     "tested": "A lead on XLM alone; failed on 15 other coins."
+    },
+    {
+     "key": "leverage",
+     "name": "Leverage and pressure",
+     "weight": 1,
+     "votes": [
+      "up",
+      "down"
+     ],
+     "what": "Accounts long, funding, takers, order books and whale flows: a side when two or more lean the same way",
+     "tested": "None of the five has called direction in a test yet."
+    }
+   ]
+  },
+  "models": [
+   {
+    "id": "v1",
+    "name": "Line of least resistance",
+    "version": 1,
+    "status": "paper test",
+    "since": "2026-11-02"
+   }
+  ],
+  "asOf": 1796580000000,
+  "callsUntil": 1796320800000,
+  "call": {
+   "day": "2026-12-02",
+   "madeAt": 1796300700000,
+   "endsAt": 1796559900000,
+   "price": 0.11269,
+   "direction": "down",
+   "score": -3,
+   "trend": "down",
+   "distance": 0.027020125419732678,
+   "upLevel": 0.11577640771877167,
+   "downLevel": 0.10968587081097537,
+   "votes": [
+    {
+     "key": "trend",
+     "weight": 2,
+     "vote": "down"
+    },
+    {
+     "key": "ma200",
+     "weight": 1,
+     "vote": "down"
+    },
+    {
+     "key": "stretch",
+     "weight": 1,
+     "vote": "none"
+    },
+    {
+     "key": "squeeze",
+     "weight": 1,
+     "vote": "none"
+    },
+    {
+     "key": "leverage",
+     "weight": 1,
+     "vote": "neutral"
+    }
+   ],
+   "outcome": "up",
+   "touchedAt": 1796307108834,
+   "scoredAt": 1796559949000,
+   "result": "miss",
+   "trendResult": "miss",
+   "sampleDay": true
+  },
+  "record": [
+   {
+    "day": "2026-11-02",
+    "madeAt": 1793708700000,
+    "endsAt": 1793967900000,
+    "price": 0.16449131649869186,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.025065581512030716,
+    "upLevel": 0.16866649504214815,
+    "downLevel": 0.1604194905260315,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1793752007974,
+    "scoredAt": 1793967900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-03",
+    "madeAt": 1793795100000,
+    "endsAt": 1794054300000,
+    "price": 0.16257315037135345,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024014428711702573,
+    "upLevel": 0.16652450659111637,
+    "downLevel": 0.1587155534203917,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1793803908801,
+    "scoredAt": 1794054300000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-04",
+    "madeAt": 1793881500000,
+    "endsAt": 1794140700000,
+    "price": 0.165412,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024591672277032312,
+    "upLevel": 0.16953018670613734,
+    "downLevel": 0.16139385129934192,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1793890308491,
+    "scoredAt": 1794140700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-05",
+    "madeAt": 1793967900000,
+    "endsAt": 1794227100000,
+    "price": 0.15504754355014902,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.028231777067513477,
+    "upLevel": 0.1594871858558164,
+    "downLevel": 0.15073148749811388,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794080808371,
+    "scoredAt": 1794227100000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-06",
+    "madeAt": 1794054300000,
+    "endsAt": 1794313500000,
+    "price": 0.152708,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.027277095945086097,
+    "upLevel": 0.15693076127783112,
+    "downLevel": 0.14859886662191496,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794174707978,
+    "scoredAt": 1794313500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-07",
+    "madeAt": 1794140700000,
+    "endsAt": 1794399900000,
+    "price": 0.1511043441921109,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026748142125392595,
+    "upLevel": 0.15520064465337982,
+    "downLevel": 0.14711615976029838,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794175008403,
+    "scoredAt": 1794399900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-08",
+    "madeAt": 1794227100000,
+    "endsAt": 1794486300000,
+    "price": 0.146833,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026803584579766653,
+    "upLevel": 0.15082186993273797,
+    "downLevel": 0.14294962593034471,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794325608266,
+    "scoredAt": 1794486300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-09",
+    "madeAt": 1794313500000,
+    "endsAt": 1794572700000,
+    "price": 0.14618828745571863,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.02676767890102876,
+    "upLevel": 0.15015425161992896,
+    "downLevel": 0.1423270747160075,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794325608266,
+    "scoredAt": 1794572700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-10",
+    "madeAt": 1794399900000,
+    "endsAt": 1794659100000,
+    "price": 0.147673,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.025901035448156917,
+    "upLevel": 0.15154784827687814,
+    "downLevel": 0.14389722570760624,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1794412608010,
+    "scoredAt": 1794659100000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-11",
+    "madeAt": 1794486300000,
+    "endsAt": 1794745500000,
+    "price": 0.14514096896997125,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.02484296225705524,
+    "upLevel": 0.1487918623194881,
+    "downLevel": 0.14157965728198993,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1794516109701,
+    "scoredAt": 1794745500000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-12",
+    "madeAt": 1794572700000,
+    "endsAt": 1794831900000,
+    "price": 0.14836101009787744,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024980732261265945,
+    "upLevel": 0.15211385603135938,
+    "downLevel": 0.1447007517364149,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794622307648,
+    "scoredAt": 1794831900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-13",
+    "madeAt": 1794659100000,
+    "endsAt": 1794918300000,
+    "price": 0.143339,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.024404857693164687,
+    "upLevel": 0.14688020342052768,
+    "downLevel": 0.13988317310655712,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794670007730,
+    "scoredAt": 1794918300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-14",
+    "madeAt": 1794745500000,
+    "endsAt": 1795004700000,
+    "price": 0.139836,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026741721151592148,
+    "upLevel": 0.14362590374330672,
+    "downLevel": 0.13614610168753255,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1794845808344,
+    "scoredAt": 1795004700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-15",
+    "madeAt": 1794831900000,
+    "endsAt": 1795091100000,
+    "price": 0.137183,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028213671571557564,
+    "upLevel": 0.14110855284126597,
+    "downLevel": 0.13336665361574382,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1794957108520,
+    "scoredAt": 1795091100000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-16",
+    "madeAt": 1794918300000,
+    "endsAt": 1795177500000,
+    "price": 0.13978467394223842,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02826196107159428,
+    "upLevel": 0.14379161830355242,
+    "downLevel": 0.1358893884057161,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795042307685,
+    "scoredAt": 1795177500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-17",
+    "madeAt": 1795004700000,
+    "endsAt": 1795263900000,
+    "price": 0.140607,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02868944305648183,
+    "upLevel": 0.14469935958599092,
+    "downLevel": 0.13663037974436254,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795040207596,
+    "scoredAt": 1795263900000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-18",
+    "madeAt": 1795091100000,
+    "endsAt": 1795350300000,
+    "price": 0.138359,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02880465204165652,
+    "upLevel": 0.1424023367439661,
+    "downLevel": 0.13443046875992462,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795102908170,
+    "scoredAt": 1795350300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-19",
+    "madeAt": 1795177500000,
+    "endsAt": 1795436700000,
+    "price": 0.131391,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028605099506288343,
+    "upLevel": 0.13520372433153685,
+    "downLevel": 0.1276857939110276,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795188107804,
+    "scoredAt": 1795436700000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-20",
+    "madeAt": 1795263900000,
+    "endsAt": 1795523100000,
+    "price": 0.12627166686056848,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028808651158616087,
+    "upLevel": 0.12996228893883147,
+    "downLevel": 0.1226858497333092,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1795442508289,
+    "scoredAt": 1795523100000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-21",
+    "madeAt": 1795350300000,
+    "endsAt": 1795609500000,
+    "price": 0.12963,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.02848504060673729,
+    "upLevel": 0.13337560947136187,
+    "downLevel": 0.12598957910372738,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795401108357,
+    "scoredAt": 1795609500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-22",
+    "madeAt": 1795436700000,
+    "endsAt": 1795695900000,
+    "price": 0.128702,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028484303924918093,
+    "upLevel": 0.1324206977128991,
+    "downLevel": 0.1250877324322275,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1795442508289,
+    "scoredAt": 1795695900000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-23",
+    "madeAt": 1795523100000,
+    "endsAt": 1795782300000,
+    "price": 0.126331,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028842159916132953,
+    "upLevel": 0.13002771323966755,
+    "downLevel": 0.12273938503850601,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795540009246,
+    "scoredAt": 1795782300000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-24",
+    "madeAt": 1795609500000,
+    "endsAt": 1795868700000,
+    "price": 0.121764,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.029369377684949575,
+    "upLevel": 0.12539316520548124,
+    "downLevel": 0.11823987114213061,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1795629109257,
+    "scoredAt": 1795868700000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-25",
+    "madeAt": 1795695900000,
+    "endsAt": 1795955100000,
+    "price": 0.12747,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.029954361390834593,
+    "upLevel": 0.13134604485545695,
+    "downLevel": 0.12370833790907965,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795859209012,
+    "scoredAt": 1795955149000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-26",
+    "madeAt": 1795782300000,
+    "endsAt": 1796041500000,
+    "price": 0.129835,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.029822388634005267,
+    "upLevel": 0.13376530406748524,
+    "downLevel": 0.12602017647637165,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795791408086,
+    "scoredAt": 1796041500000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-27",
+    "madeAt": 1795868700000,
+    "endsAt": 1796127900000,
+    "price": 0.12395076392794067,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.029675152879169876,
+    "upLevel": 0.12768414211290172,
+    "downLevel": 0.1203265466179426,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1795948007625,
+    "scoredAt": 1796127949000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-28",
+    "madeAt": 1795955149000,
+    "endsAt": 1796214349000,
+    "price": 0.121501,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.028649070423588944,
+    "upLevel": 0.1250322324450948,
+    "downLevel": 0.11806949865893684,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1796091709296,
+    "scoredAt": 1796217900000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-11-29",
+    "madeAt": 1796041500000,
+    "endsAt": 1796300700000,
+    "price": 0.12265345046469038,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.026843403874931653,
+    "upLevel": 0.12599047474025793,
+    "downLevel": 0.11940481168841303,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1796093808636,
+    "scoredAt": 1796300700000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   },
+   {
+    "day": "2026-11-30",
+    "madeAt": 1796127949000,
+    "endsAt": 1796387149000,
+    "price": 0.12618174376513927,
+    "direction": "down",
+    "score": -2,
+    "trend": "down",
+    "distance": 0.027215975885360205,
+    "upLevel": 0.12966306191156476,
+    "downLevel": 0.12279389538456659,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "up"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1796174208622,
+    "scoredAt": 1796390749000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-12-01",
+    "madeAt": 1796214300000,
+    "endsAt": 1796473500000,
+    "price": 0.123387,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.027221350515338655,
+    "upLevel": 0.12679189342460712,
+    "downLevel": 0.12007354222573141,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "down",
+    "touchedAt": 1796275307611,
+    "scoredAt": 1796473549000,
+    "result": "hit",
+    "trendResult": "hit",
+    "sampleDay": false
+   },
+   {
+    "day": "2026-12-02",
+    "madeAt": 1796300700000,
+    "endsAt": 1796559900000,
+    "price": 0.11269,
+    "direction": "down",
+    "score": -3,
+    "trend": "down",
+    "distance": 0.027020125419732678,
+    "upLevel": 0.11577640771877167,
+    "downLevel": 0.10968587081097537,
+    "votes": [
+     {
+      "key": "trend",
+      "weight": 2,
+      "vote": "down"
+     },
+     {
+      "key": "ma200",
+      "weight": 1,
+      "vote": "down"
+     },
+     {
+      "key": "stretch",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "squeeze",
+      "weight": 1,
+      "vote": "none"
+     },
+     {
+      "key": "leverage",
+      "weight": 1,
+      "vote": "neutral"
+     }
+    ],
+    "outcome": "up",
+    "touchedAt": 1796307108834,
+    "scoredAt": 1796559949000,
+    "result": "miss",
+    "trendResult": "miss",
+    "sampleDay": true
+   }
+  ],
+  "accuracy": {
+   "recorded": 31,
+   "scored": 31,
+   "pending": 0,
+   "first": "2026-11-02",
+   "last": "2026-12-02",
+   "hit": {
+    "right": 21,
+    "n": 31,
+    "share": 0.6774193548387096
+   },
+   "trend": {
+    "right": 21,
+    "n": 31,
+    "share": 0.6774193548387096
+   },
+   "baseRate": {
+    "up": 10,
+    "down": 21,
+    "n": 31
+   },
+   "sample": {
+    "through": "2027-01-31",
+    "days": [
+     "2026-11-02",
+     "2026-11-05",
+     "2026-11-08",
+     "2026-11-11",
+     "2026-11-14",
+     "2026-11-17",
+     "2026-11-20",
+     "2026-11-23",
+     "2026-11-26",
+     "2026-11-29",
+     "2026-12-02"
+    ],
+    "n": 11,
+    "right": 7,
+    "share": 0.6363636363636364,
+    "p": 0.2744140625,
+    "trendRight": 7,
+    "trendShare": 0.6363636363636364,
+    "rule1": false,
+    "rule2": false,
+    "outcome": "rule1_fails"
+   },
+   "byDirection": {
+    "up": {
+     "right": 0,
+     "n": 0,
+     "share": null
+    },
+    "down": {
+     "right": 21,
+     "n": 31,
+     "share": 0.6774193548387096
+    }
+   },
+   "neutral": {
+    "calls": 0,
+    "upFirst": 0,
+    "downFirst": 0
+   },
+   "outcomes": {
+    "up": 10,
+    "down": 21,
+    "neither": 0,
+    "gap": 0
+   },
+   "sources": {
+    "trend": {
+     "votes": 31,
+     "withOutcome": 21,
+     "share": 0.6774193548387096
+    },
+    "ma200": {
+     "votes": 31,
+     "withOutcome": 21,
+     "share": 0.6774193548387096
+    },
+    "leverage": {
+     "votes": 14,
+     "withOutcome": 4,
+     "share": 0.2857142857142857
+    }
+   },
+   "byScore": [
+    {
+     "score": -3,
+     "right": 11,
+     "n": 17,
+     "share": 0.6470588235294118
+    },
+    {
+     "score": -2,
+     "right": 10,
+     "n": 14,
+     "share": 0.7142857142857143
+    }
+   ],
+   "series": [
+    {
+     "day": "2026-11-02",
+     "madeAt": 1793708700000,
+     "right": 1,
+     "n": 1,
+     "share": 1,
+     "trendRight": 1,
+     "trendShare": 1
+    },
+    {
+     "day": "2026-11-03",
+     "madeAt": 1793795100000,
+     "right": 1,
+     "n": 2,
+     "share": 0.5,
+     "trendRight": 1,
+     "trendShare": 0.5
+    },
+    {
+     "day": "2026-11-04",
+     "madeAt": 1793881500000,
+     "right": 2,
+     "n": 3,
+     "share": 0.6666666666666666,
+     "trendRight": 2,
+     "trendShare": 0.6666666666666666
+    },
+    {
+     "day": "2026-11-05",
+     "madeAt": 1793967900000,
+     "right": 3,
+     "n": 4,
+     "share": 0.75,
+     "trendRight": 3,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-06",
+     "madeAt": 1794054300000,
+     "right": 4,
+     "n": 5,
+     "share": 0.8,
+     "trendRight": 4,
+     "trendShare": 0.8
+    },
+    {
+     "day": "2026-11-07",
+     "madeAt": 1794140700000,
+     "right": 5,
+     "n": 6,
+     "share": 0.8333333333333334,
+     "trendRight": 5,
+     "trendShare": 0.8333333333333334
+    },
+    {
+     "day": "2026-11-08",
+     "madeAt": 1794227100000,
+     "right": 6,
+     "n": 7,
+     "share": 0.8571428571428571,
+     "trendRight": 6,
+     "trendShare": 0.8571428571428571
+    },
+    {
+     "day": "2026-11-09",
+     "madeAt": 1794313500000,
+     "right": 7,
+     "n": 8,
+     "share": 0.875,
+     "trendRight": 7,
+     "trendShare": 0.875
+    },
+    {
+     "day": "2026-11-10",
+     "madeAt": 1794399900000,
+     "right": 7,
+     "n": 9,
+     "share": 0.7777777777777778,
+     "trendRight": 7,
+     "trendShare": 0.7777777777777778
+    },
+    {
+     "day": "2026-11-11",
+     "madeAt": 1794486300000,
+     "right": 7,
+     "n": 10,
+     "share": 0.7,
+     "trendRight": 7,
+     "trendShare": 0.7
+    },
+    {
+     "day": "2026-11-12",
+     "madeAt": 1794572700000,
+     "right": 8,
+     "n": 11,
+     "share": 0.7272727272727273,
+     "trendRight": 8,
+     "trendShare": 0.7272727272727273
+    },
+    {
+     "day": "2026-11-13",
+     "madeAt": 1794659100000,
+     "right": 9,
+     "n": 12,
+     "share": 0.75,
+     "trendRight": 9,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-14",
+     "madeAt": 1794745500000,
+     "right": 10,
+     "n": 13,
+     "share": 0.7692307692307693,
+     "trendRight": 10,
+     "trendShare": 0.7692307692307693
+    },
+    {
+     "day": "2026-11-15",
+     "madeAt": 1794831900000,
+     "right": 10,
+     "n": 14,
+     "share": 0.7142857142857143,
+     "trendRight": 10,
+     "trendShare": 0.7142857142857143
+    },
+    {
+     "day": "2026-11-16",
+     "madeAt": 1794918300000,
+     "right": 11,
+     "n": 15,
+     "share": 0.7333333333333333,
+     "trendRight": 11,
+     "trendShare": 0.7333333333333333
+    },
+    {
+     "day": "2026-11-17",
+     "madeAt": 1795004700000,
+     "right": 12,
+     "n": 16,
+     "share": 0.75,
+     "trendRight": 12,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-18",
+     "madeAt": 1795091100000,
+     "right": 13,
+     "n": 17,
+     "share": 0.7647058823529411,
+     "trendRight": 13,
+     "trendShare": 0.7647058823529411
+    },
+    {
+     "day": "2026-11-19",
+     "madeAt": 1795177500000,
+     "right": 14,
+     "n": 18,
+     "share": 0.7777777777777778,
+     "trendRight": 14,
+     "trendShare": 0.7777777777777778
+    },
+    {
+     "day": "2026-11-20",
+     "madeAt": 1795263900000,
+     "right": 14,
+     "n": 19,
+     "share": 0.7368421052631579,
+     "trendRight": 14,
+     "trendShare": 0.7368421052631579
+    },
+    {
+     "day": "2026-11-21",
+     "madeAt": 1795350300000,
+     "right": 15,
+     "n": 20,
+     "share": 0.75,
+     "trendRight": 15,
+     "trendShare": 0.75
+    },
+    {
+     "day": "2026-11-22",
+     "madeAt": 1795436700000,
+     "right": 15,
+     "n": 21,
+     "share": 0.7142857142857143,
+     "trendRight": 15,
+     "trendShare": 0.7142857142857143
+    },
+    {
+     "day": "2026-11-23",
+     "madeAt": 1795523100000,
+     "right": 16,
+     "n": 22,
+     "share": 0.7272727272727273,
+     "trendRight": 16,
+     "trendShare": 0.7272727272727273
+    },
+    {
+     "day": "2026-11-24",
+     "madeAt": 1795609500000,
+     "right": 16,
+     "n": 23,
+     "share": 0.6956521739130435,
+     "trendRight": 16,
+     "trendShare": 0.6956521739130435
+    },
+    {
+     "day": "2026-11-25",
+     "madeAt": 1795695900000,
+     "right": 17,
+     "n": 24,
+     "share": 0.7083333333333334,
+     "trendRight": 17,
+     "trendShare": 0.7083333333333334
+    },
+    {
+     "day": "2026-11-26",
+     "madeAt": 1795782300000,
+     "right": 18,
+     "n": 25,
+     "share": 0.72,
+     "trendRight": 18,
+     "trendShare": 0.72
+    },
+    {
+     "day": "2026-11-27",
+     "madeAt": 1795868700000,
+     "right": 19,
+     "n": 26,
+     "share": 0.7307692307692307,
+     "trendRight": 19,
+     "trendShare": 0.7307692307692307
+    },
+    {
+     "day": "2026-11-28",
+     "madeAt": 1795955149000,
+     "right": 19,
+     "n": 27,
+     "share": 0.7037037037037037,
+     "trendRight": 19,
+     "trendShare": 0.7037037037037037
+    },
+    {
+     "day": "2026-11-29",
+     "madeAt": 1796041500000,
+     "right": 19,
+     "n": 28,
+     "share": 0.6785714285714286,
+     "trendRight": 19,
+     "trendShare": 0.6785714285714286
+    },
+    {
+     "day": "2026-11-30",
+     "madeAt": 1796127949000,
+     "right": 20,
+     "n": 29,
+     "share": 0.6896551724137931,
+     "trendRight": 20,
+     "trendShare": 0.6896551724137931
+    },
+    {
+     "day": "2026-12-01",
+     "madeAt": 1796214300000,
+     "right": 21,
+     "n": 30,
+     "share": 0.7,
+     "trendRight": 21,
+     "trendShare": 0.7
+    },
+    {
+     "day": "2026-12-02",
+     "madeAt": 1796300700000,
+     "right": 21,
+     "n": 31,
+     "share": 0.6774193548387096,
+     "trendRight": 21,
+     "trendShare": 0.6774193548387096
+    }
+   ],
+   "hoursToTouch": {
+    "hit": 12.849895,
+    "miss": 6.863744166666667
+   }
+  },
+  "live": null
+ }
+}

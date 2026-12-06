@@ -20,7 +20,7 @@ const LINKS: [href: string, label: string, text: string][] = [
   ["/", "The app", "Swap HITZ, XLM and USDC in the Sovereign Vault."],
   ["/whitepaper/", "Whitepaper", "How the protocol provides liquidity without LPs or oracles."],
   ["/integrate/", "API and MCP server", "Trade from a bot, an app or an AI agent."],
-  ["/terminal/", "HITZ Terminal", "XLM market, leverage and on-chain flow data."],
+  ["/terminal/", "HITZ Terminal", "XLM's line of least resistance, with market, leverage and on-chain flow data."],
 ];
 
 export default function NotFound() {

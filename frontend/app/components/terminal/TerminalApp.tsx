@@ -1,7 +1,8 @@
 "use client";
 /**
- * The HITZ Terminal: XLM market, leverage and on-chain flow data on one screen. Free visitors see the
- * market an hour ago; paid plans see it live, with the tape, leverage, books, SDF supply, alerts and
+ * The HITZ Terminal: XLM's line of least resistance (ResistanceCard.tsx), with the market, leverage and
+ * on-chain flow data behind it, on one screen. Free visitors see the market an hour ago and each call once
+ * its 72 hours are over; paid plans see it live, with the tape, leverage, books, SDF supply, alerts and
  * the API. The data comes from /api/terminal/* (functions/_lib/terminal/), which reads it from the
  * data worker; nothing here decides what a visitor may see.
  *
@@ -26,6 +27,7 @@ import { AlertsPanel, BooksPanel, FeedPanel, FlowsPanel, LeveragePanel, Liquidat
 import { stamp } from "./format";
 import { AuctionsPanel, BorrowersPanel, DefiPanel, LendingPanel } from "./LendingPanels";
 import { CatalystPanel } from "./CatalystPanel";
+import { ResistanceCard } from "./ResistanceCard";
 
 export default function TerminalApp() {
   const { publicKey, connectionType } = useWallet();
@@ -90,6 +92,8 @@ export default function TerminalApp() {
 
         <OverviewStrip version={version} fast={paid} />
 
+        <ResistanceCard version={version} paid={paid} plans={plans} />
+
         <div className="grid gap-3 lg:grid-cols-3">
           <div className="space-y-3 min-w-0">
             <SpreadsPanel version={version} fine={paid} plans={plans} />
@@ -128,8 +132,9 @@ export default function TerminalApp() {
           <h2 className="text-2xl font-semibold tracking-tight">The same data, from your code</h2>
           <p className="text-sm text-muted max-w-3xl">
             Every panel is an endpoint under <span className="font-mono text-foreground">{TERMINAL_API_URL}</span>. Without a key you get the free
-            shape (an hour behind, hourly bins, a week). Pro and Institutional keys get live data at the plan&apos;s resolution and history. Times are
-            ISO dates or milliseconds; answers carry a <span className="font-mono">meta</span> block saying exactly what window you got.
+            shape (an hour behind, hourly bins, a week, and each line of least resistance call once its 72 hours are over). Pro and Institutional keys
+            get live data at the plan&apos;s resolution and history. Times are ISO dates or milliseconds; answers carry a{" "}
+            <span className="font-mono">meta</span> block saying exactly what window you got.
           </p>
           <pre className="bg-card border border-border rounded-lg p-3 text-[12px] font-mono overflow-x-auto">{TERMINAL_CURL}</pre>
           <div className="bg-card border border-border rounded-lg divide-y divide-border-soft">
