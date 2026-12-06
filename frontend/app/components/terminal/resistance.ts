@@ -203,14 +203,14 @@ export interface Level {
   pct: string;
 }
 
-/** The call's two levels: the one it calls first (target) and the other; a neutral call has neither. */
-export function levelsOf(c: RecordedCall): { up: Level; down: Level; target: Level | null; other: Level | null } {
+/** The call's two levels: the one it calls first and the other way (never a target: LEGAL.md, Section VI); a neutral call has neither. */
+export function levelsOf(c: RecordedCall): { up: Level; down: Level; first: Level | null; other: Level | null } {
   const at = (p: number): Level => ({ price: p, pct: signedPct(p / c.price - 1) });
   const up = at(c.upLevel);
   const down = at(c.downLevel);
-  if (c.direction === "up") return { up, down, target: up, other: down };
-  if (c.direction === "down") return { up, down, target: down, other: up };
-  return { up, down, target: null, other: null };
+  if (c.direction === "up") return { up, down, first: up, other: down };
+  if (c.direction === "down") return { up, down, first: down, other: up };
+  return { up, down, first: null, other: null };
 }
 
 /** What became of a call, in a sentence; `asOf` decides whether a pending call's window is still running. */

@@ -141,11 +141,11 @@ function TheCall({ v, call, late, upgrade }: { v: ResistanceView; call: Recorded
         <dd className="font-mono tabular-nums">
           {stamp(call.madeAt)} at {money(call.price)}
         </dd>
-        {lv.target && lv.other ? (
+        {lv.first && lv.other ? (
           <>
             <dt className="text-muted">Calls first</dt>
             <dd className="font-mono tabular-nums">
-              {money(lv.target.price)} <span className="text-muted">({lv.target.pct})</span>
+              {money(lv.first.price)} <span className="text-muted">({lv.first.pct})</span>
             </dd>
             <dt className="text-muted">The other way</dt>
             <dd className="font-mono tabular-nums">

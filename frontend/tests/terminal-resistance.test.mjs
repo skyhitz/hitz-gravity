@@ -122,8 +122,9 @@ test("the meter's words: the call, how strong, and its levels", () => {
   assert.equal(callWord({ ...call, direction: "down", score: -4 }, v1), "Strong down");
   assert.equal(callWord({ ...call, direction: "neutral", score: 1 }, v1), "Neutral");
   const l = levelsOf(call);
-  assert.deepEqual([l.target.price.toFixed(4), l.target.pct, l.other.price.toFixed(4), l.other.pct], ["0.1220", "+3.7%", "0.1134", "-3.6%"]);
-  assert.equal(levelsOf({ ...call, direction: "neutral" }).target, null);
+  assert.deepEqual([l.first.price.toFixed(4), l.first.pct, l.other.price.toFixed(4), l.other.pct], ["0.1220", "+3.7%", "0.1134", "-3.6%"]);
+  assert.equal(levelsOf({ ...call, direction: "neutral" }).first, null);
+  assert.equal("target" in l, false, "the level it calls first, never a target (LEGAL.md, Section VI)");
   assert.match(outcomeLine(call, FIX.paid.asOf), /^Its 72 hours end Dec 9, 12:25 UTC\.$/);
   assert.match(outcomeLine(FIX.free.call, FIX.free.asOf), /^Missed: the up level, \$0\.1158, came first on Dec \d+, \d\d:\d\d UTC\.$/);
   assert.match(outcomeLine(FIX.paid.record[0], FIX.paid.asOf), /^Hit: the down level, \$0\.1604, came first on Nov 4, 00:26 UTC\.$/);
