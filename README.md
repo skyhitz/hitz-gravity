@@ -22,9 +22,9 @@ Built by Skyhitz.
 - **Legal:** [`LEGAL.md`](./LEGAL.md)
 - **App:** [skyhitz.io](https://skyhitz.io): swap in the vault with a Stellar
   wallet or an email account
-- **Terminal:** [skyhitz.io/terminal](https://skyhitz.io/terminal/): XLM
-  market, leverage and on-chain flow data; paid plans settle in HITZ through
-  the vault
+- **Terminal:** [skyhitz.io/terminal](https://skyhitz.io/terminal/): XLM's
+  line of least resistance with its full record, and XLM market, leverage
+  and on-chain flow data; paid plans settle in HITZ through the vault
 - **Docs:** [docs.skyhitz.io](https://docs.skyhitz.io), built from this
   repo's markdown by [`docs/`](./docs/)
 - **Integrate:** [skyhitz.io/integrate](https://skyhitz.io/integrate/): a

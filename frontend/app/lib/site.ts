@@ -85,9 +85,9 @@ export const PAGE_TEXT: Record<(typeof INDEXED_PAGES)[number], { title: string; 
       "Trade HITZ on Stellar from a bot, an app or an AI agent: a keyless HTTP API and an MCP server that build ready-to-sign Sovereign Vault swaps.",
   },
   "/terminal/": {
-    title: "HITZ Terminal. XLM liquidations, DEX spreads and whale flows",
+    title: "HITZ Terminal. XLM line of least resistance and live data",
     description:
-      "Live XLM data: Stellar DEX against Kraken and Coinbase, liquidations across XLM perpetuals, order books, labeled whale and exchange flows, alerts and an API.",
+      "XLM's line of least resistance, every call scored in the open, with live data: DEX against Kraken and Coinbase, liquidations, whale flows and an API.",
   },
 };
 

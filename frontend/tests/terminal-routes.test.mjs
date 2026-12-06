@@ -113,6 +113,22 @@ test("a paying account sees live, fine data and is never served from the shared 
   assert.equal(s.cache.size, 0);
 });
 
+test("the line of least resistance: free gets calls 72 hours back from the shared cache; a paying account, the call and the vote now", async () => {
+  const s = setup();
+  const res = await s.call("/data/resistance?live=true&callsUntilMs=" + T0);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).meta.delayed_by_minutes, 72 * 60);
+  assert.deepEqual(s.calls.at(-1), { method: "terminalResistance", args: { model: "v1", callsUntilMs: Math.floor((T0 - 72 * 3_600_000) / 60_000) * 60_000, live: false } });
+  assert.equal(res.headers.get("Cache-Control"), "public, max-age=60");
+  const { cookie } = await signIn(s);
+  s.buy(user.publicKey(), "trader");
+  const paid = await s.call("/data/resistance", { headers: { Cookie: cookie } });
+  assert.equal((await paid.json()).meta.plan, "trader");
+  assert.deepEqual(s.calls.at(-1), { method: "terminalResistance", args: { model: "v1", callsUntilMs: T0, live: true } });
+  assert.equal(paid.headers.get("Cache-Control"), "private, no-store");
+  assert.equal((await s.call("/data/resistance?model=v0")).status, 400);
+});
+
 test("API keys: Pro and up, shown once, work for data only, and stop when revoked or the plan ends", async () => {
   const s = setup();
   const { cookie } = await signIn(s);

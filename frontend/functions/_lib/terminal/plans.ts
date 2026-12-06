@@ -24,7 +24,10 @@ export type Dataset =
   | "auctions"
   | "borrowers"
   // The XLM catalyst calendar (the data worker's src/services/terminalCatalysts.ts).
-  | "catalysts";
+  | "catalysts"
+  // The line of least resistance: XLM's daily call, what carries it and its full record (the data worker's
+  // src/services/terminalResistance.ts). The one call the Terminal shows (docs/terminal/DESIGN.md, Dec 6, 2026).
+  | "resistance";
 export type Resolution = "1m" | "5m" | "1h" | "1d";
 
 const MINUTE = 60_000;
@@ -43,6 +46,11 @@ export interface Plan {
   features: string[];
   /** Intraday data newer than this is held back. */
   delayMinutes: number;
+  /**
+   * The line of least resistance: calls made within this many hours are held back, with the vote now. Free sees
+   * each call once its 72 hours are over, with whether it hit; paid plans see it as it is made.
+   */
+  callDelayHours: number;
   /** How far back intraday series reach; null for all of it. */
   intradayDays: number | null;
   /** How far back daily series reach; null for all of it. */
@@ -58,7 +66,7 @@ export interface Plan {
   webhooks: number;
 }
 
-const BASE: readonly Dataset[] = ["overview", "spreads", "liquidations", "flows", "transfers", "alerts", "status", "defi", "auctions", "catalysts"];
+const BASE: readonly Dataset[] = ["resistance", "overview", "spreads", "liquidations", "flows", "transfers", "alerts", "status", "defi", "auctions", "catalysts"];
 const LIVE: readonly Dataset[] = [...BASE, "liquidation_feed", "leverage", "books", "sdf", "lending", "ladder"];
 
 export const PLANS: Record<PlanId, Plan> = {
@@ -69,6 +77,7 @@ export const PLANS: Record<PlanId, Plan> = {
     usd: 0,
     tagline: "The market an hour ago",
     features: [
+      "The line of least resistance: XLM's daily call and its full record, each call shown 72 hours later with whether it hit",
       "Overview, spreads and liquidations, an hour behind",
       "Hourly bins, the last 7 days",
       "Whale and exchange flows by day, the last 30 days",
@@ -79,6 +88,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "The catalyst calendar: upgrades, Meridian, filings and announcements, an hour behind",
     ],
     delayMinutes: 60,
+    callDelayHours: 72,
     intradayDays: 7,
     dailyDays: 30,
     finest: "1h",
@@ -94,8 +104,9 @@ export const PLANS: Record<PlanId, Plan> = {
     name: "Trader",
     rank: 1,
     usd: 29,
-    tagline: "Live dashboards and alerts",
+    tagline: "The line of least resistance live, with every dashboard and alert",
     features: [
+      "The line of least resistance live: each day's call as it is made, what carries it, and the vote now",
       "Everything live, no delay",
       "5-minute bins, 90 days back; daily data for a year",
       "Every Bybit and OKX liquidation as it happens",
@@ -103,9 +114,10 @@ export const PLANS: Record<PlanId, Plan> = {
       "SDF's supply to exchanges and its pace",
       "On-chain lending: Blend's debt, rates and the liquidation ladder",
       "Transfers of 10M+ XLM, labeled",
-      "Alerts to 2 webhooks (Discord, Slack or your server)",
+      "Alerts to 2 webhooks (Discord, Slack or your server), each call and each outcome included",
     ],
     delayMinutes: 0,
+    callDelayHours: 0,
     intradayDays: 90,
     dailyDays: 365,
     finest: "5m",
@@ -130,6 +142,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "Alerts to 5 webhooks",
     ],
     delayMinutes: 0,
+    callDelayHours: 0,
     intradayDays: 365,
     dailyDays: null,
     finest: "1m",
@@ -157,6 +170,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "Alerts to 20 webhooks",
     ],
     delayMinutes: 0,
+    callDelayHours: 0,
     intradayDays: null,
     dailyDays: null,
     finest: "1m",
@@ -170,6 +184,13 @@ export const PLANS: Record<PlanId, Plan> = {
 };
 
 export const PLAN_IDS: readonly PlanId[] = ["free", "trader", "pro", "institutional"];
+
+/**
+ * The line of least resistance's models, as the data worker lists them (MODELS in its
+ * src/services/terminalResistance.ts): v1 is H55's rule, frozen until Jan 31, 2027. A new model is a new paper
+ * test with its own record, added there and here.
+ */
+export const RESISTANCE_MODELS = ["v1"] as const;
 export const PAID_PLANS: readonly PlanId[] = ["trader", "pro", "institutional"];
 
 /** A period is 30 days; twelve cost ten. */
@@ -209,6 +230,7 @@ export function publicPlans() {
       tagline: p.tagline,
       features: p.features,
       delay_minutes: p.delayMinutes,
+      call_delay_hours: p.callDelayHours,
       intraday_days: p.intradayDays,
       daily_days: p.dailyDays,
       finest_resolution: p.finest,

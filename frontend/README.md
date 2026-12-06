@@ -277,17 +277,30 @@ SDEX prices. Strategy, numbers, limits and guards:
 
 ### HITZ Terminal
 
-XLM market, leverage and on-chain flow data, sold by plan at
-[skyhitz.io/terminal](https://skyhitz.io/terminal/) (`app/terminal/`,
-`app/components/terminal/`) and as an API under `/api/terminal/*`
-(`functions/api/terminal.ts`, logic in `functions/_lib/terminal/`).
+XLM's line of least resistance, and XLM market, leverage and on-chain flow
+data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
+(`app/terminal/`, `app/components/terminal/`) and as an API under
+`/api/terminal/*` (`functions/api/terminal.ts`, logic in
+`functions/_lib/terminal/`).
+
+- **The line of least resistance** (`ResistanceCard.tsx`, its pure helpers
+  in `resistance.ts`): the Terminal's one call, XLM up, down or neutral for
+  the next 72 hours, recorded daily as the data worker's paper test H55. A
+  meter, what carries the call (each source's weight and reading), and its
+  accuracy through time: every call with its outcome, misses included, the
+  hit rate next to a coin flip, the trend rule alone and the base rate. Hit
+  rates only, never returns. Free sees each call 72 hours after it is made
+  (`callDelayHours` in `plans.ts`); paid plans see it as it is made, the
+  vote now, and a webhook for each call and outcome. Information only, not
+  advice, and not a validated signal.
 
 - **Data:** read on every request from the data worker's read-only
   `MarketData` entry point through the `MARKET` service binding
   (`wrangler.toml`). Nothing it returns is stored here; free answers are
   edge-cached for a minute, paid ones never.
 - **Plans** (`plans.ts`, the one table the page, the gate and checkout
-  read): Free (an hour behind), Trader $29, Pro $99 (API keys),
+  read): Free (an hour behind, the line of least resistance 72 hours
+  behind), Trader $29, Pro $99 (API keys),
   Institutional $499, per 30 days; a year costs ten periods. `gate.ts`
   turns a plan and a query into the exact call: datasets, delay, history,
   bins, sizes.
@@ -315,14 +328,16 @@ XLM market, leverage and on-chain flow data, sold by plan at
   grant is not a payment: it stays out of the ledger and the payment emails.
   Nothing public writes grants; the commands are below.
 - **Alerts:** the cron pushes each alert once to every subscriber's
-  webhooks (paid or granted), signed `X-Skyhitz-Signature: t=…,v1=…`
+  webhooks (paid or granted), the line of least resistance's calls and
+  outcomes with them (`webhookAlerts` in `webhooks.ts`; the free alert feed
+  never carries a call), signed `X-Skyhitz-Signature: t=…,v1=…`
   (HMAC-SHA256 of `t.body`) with a per-webhook secret derived from
   `MASTER_SECRET`.
 
 | Method | Path | What it does |
 | ------ | ---- | ------------ |
 | GET  | `/api/terminal/plans` | Plans, prices, what each sees (public) |
-| GET  | `/api/terminal/data/<dataset>` | `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status` |
+| GET  | `/api/terminal/data/<dataset>` | `resistance`, `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status`, `defi`, `lending`, `ladder`, `auctions`, `borrowers`, `catalysts` |
 | GET  | `/api/terminal/me` | The caller's plan, keys, webhooks, payments |
 | POST | `/api/terminal/auth/challenge`, `/auth/verify`, `/auth/logout` | Wallet sign-in |
 | POST | `/api/terminal/checkout`, `/checkout/confirm` | Pay for a plan |

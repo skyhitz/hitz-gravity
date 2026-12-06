@@ -5,8 +5,9 @@
 //
 // Pure and erasable TypeScript, run in Node by tests/terminal-gate.test.mjs.
 
-import { cheapestWith, RESOLUTION_MS, type Dataset, type Plan, type PlanId, type Resolution } from "./plans.ts";
+import { cheapestWith, RESISTANCE_MODELS, RESOLUTION_MS, type Dataset, type Plan, type PlanId, type Resolution } from "./plans.ts";
 
+const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
 /** The data worker's method for each dataset. */
@@ -29,6 +30,7 @@ export const METHOD: Record<Dataset, string> = {
   auctions: "terminalAuctions",
   borrowers: "terminalBorrowers",
   catalysts: "terminalCatalysts",
+  resistance: "terminalResistance",
 };
 export const DATASETS = Object.keys(METHOD) as Dataset[];
 const BINNED: readonly Dataset[] = ["spreads", "liquidations", "leverage", "books", "lending", "ladder"];
@@ -84,6 +86,18 @@ export function gate(plan: Plan, dataset: string, params: Record<string, string 
   const liveTo = nowMs - plan.delayMinutes * 60_000;
 
   if (ds === "overview") return done({ asOfMs: liveTo });
+
+  // The line of least resistance: its record is every plan's; the call is current on paid plans only. A plan with
+  // a call delay sees only calls made that long ago or more (Free: 72 hours, so each call it sees is over, with
+  // whether it hit) and never the vote now. Nothing in the request moves either.
+  if (ds === "resistance") {
+    const model = params.model || RESISTANCE_MODELS[0];
+    if (!(RESISTANCE_MODELS as readonly string[]).includes(model)) {
+      return { ok: false, status: 400, code: "invalid_model", message: `model is one of ${RESISTANCE_MODELS.join(", ")}.` };
+    }
+    meta.delayed_by_minutes = plan.callDelayHours * 60;
+    return done({ model, callsUntilMs: nowMs - plan.callDelayHours * HOUR, live: plan.callDelayHours === 0 });
+  }
   if (ds === "labels" || ds === "status") return done({});
   if (ds === "borrowers") {
     if (params.day !== undefined && params.day !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(params.day)) {

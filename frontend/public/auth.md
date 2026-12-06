@@ -11,11 +11,11 @@ Endpoints live at `https://skyhitz.io`. Everything is HTTPS and JSON, on Stellar
 Do not register for these:
 
 - The vault API, `https://skyhitz.io/api/v1` (described at `https://skyhitz.io/api/v1/openapi.json`), and the MCP server, `https://skyhitz.io/mcp`: quote, build and submit HITZ swaps. Both are keyless and never see a secret key; the user signs in their own wallet.
-- HITZ Terminal data on the Free plan: `GET https://skyhitz.io/api/terminal/data/<dataset>` with no credential answers with data an hour behind.
+- HITZ Terminal data on the Free plan: `GET https://skyhitz.io/api/terminal/data/<dataset>` with no credential answers with data an hour behind (the line of least resistance: each call 72 hours after it is made).
 
 ## What the credential is for
 
-HITZ Terminal data on a paid plan: live XLM market, leverage and on-chain flow data from `GET /api/terminal/data/<dataset>`.
+HITZ Terminal data on a paid plan: XLM's line of least resistance as each call is made, and live XLM market, leverage and on-chain flow data, from `GET /api/terminal/data/<dataset>`.
 
 The credential is an API key (credential type `api_key`): `htz_` followed by 43 characters, sent as `Authorization: Bearer <key>`. A key reads data at its account's plan. It cannot pay, create keys or change webhooks; those take the account's session (Step 1).
 
@@ -123,7 +123,7 @@ Host: skyhitz.io
 Authorization: Bearer <key>
 ```
 
-Datasets: `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels` and `status`. Series take `from` and `to` (an ISO date or time, or Unix seconds or milliseconds) and `resolution` (`1m`, `5m`, `1h` or `1d`); `liquidation_feed`, `transfers` and `alerts` take `limit` (up to 500), and `transfers` takes `min_xlm`. A request for more than the plan covers is narrowed and says so in `meta.limited`; a dataset the plan lacks is refused, naming the plan that has it. Every answer with data carries the `X-Terminal-Plan` header and a `license`: the data is for your own use, not for redistribution.
+Datasets: `resistance` (XLM's line of least resistance: the latest call, what carries it, every call with its outcome and accuracy; information only, not advice), `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status`, `defi`, `lending`, `ladder`, `auctions`, `borrowers` and `catalysts`. Series take `from` and `to` (an ISO date or time, or Unix seconds or milliseconds) and `resolution` (`1m`, `5m`, `1h` or `1d`); `liquidation_feed`, `transfers` and `alerts` take `limit` (up to 500), and `transfers` takes `min_xlm`. A request for more than the plan covers is narrowed and says so in `meta.limited`; a dataset the plan lacks is refused, naming the plan that has it. Every answer with data carries the `X-Terminal-Plan` header and a `license`: the data is for your own use, not for redistribution.
 
 Read the key from your environment when you make the call. Do not echo it, log it, or put it in commit messages, error reports or screenshots.
 

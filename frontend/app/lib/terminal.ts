@@ -8,15 +8,16 @@
 import { SITE_URL } from "./site.ts";
 
 /** The page's words that a build script reads too (components/terminal/TerminalApp.tsx shows them). */
-export const TERMINAL_HEADLINE = "HITZ Terminal: live XLM market, leverage and on-chain flow data";
+export const TERMINAL_HEADLINE = "HITZ Terminal: XLM's line of least resistance, with live market, leverage and on-chain flow data";
 export const TERMINAL_INTRO =
-  "The Stellar DEX against Kraken and Coinbase, liquidations across every XLM perpetual, order books, labeled whale and exchange flows, SDF supply, and Stellar's own lending: who borrows, and where on-chain liquidations sit. Free an hour behind. Paid plans are live, with alerts to your webhooks and, from Pro, an API.";
+  "Each day, five sources vote on which way XLM leans for the next 72 hours: the line of least resistance. See the call, what carries it, and how every call has turned out, misses included. Behind it: the Stellar DEX against Kraken and Coinbase, liquidations across every XLM perpetual, order books, labeled whale and exchange flows, SDF supply, and Stellar's own lending. Free an hour behind, and each call once its 72 hours are over. Paid plans are live, with alerts to your webhooks and, from Pro, an API.";
 
 /** The Terminal's data API (functions/_lib/terminal/routes.ts). */
 export const TERMINAL_API_URL = `${SITE_URL}/api/terminal`;
 
 /** Routes relative to TERMINAL_API_URL, one per panel. */
 export const TERMINAL_ENDPOINTS: [route: string, what: string][] = [
+  ["GET /data/resistance", "The line of least resistance: the latest call, what carries it, the vote now (paid plans), and every call with its outcome and accuracy"],
   ["GET /data/overview", "The headline numbers"],
   ["GET /data/spreads?resolution=1m|5m|1h|1d", "Kraken and Coinbase against the Stellar DEX"],
   ["GET /data/liquidations?resolution=5m|1h|1d", "Longs and shorts liquidated, all XLM perpetuals"],
@@ -50,6 +51,8 @@ export interface PublicPlan {
   tagline: string;
   features: string[];
   delay_minutes: number;
+  /** The line of least resistance: how many hours behind this plan sees each call (Free 72, paid 0). */
+  call_delay_hours?: number;
   intraday_days: number | null;
   daily_days: number | null;
   finest_resolution: string;

@@ -59,7 +59,7 @@ The Sovereign Vault is HITZ's own exchange: a smart contract holding one constan
 5. **Listed assets carry their issuers' risk.** Each listed asset is controlled by its own issuer, who may be able to freeze, claw back or alter it. Such an action can stop or impair that asset's pool. HITZ's liquidity depends on every listed asset at once.
 6. **The vault has an administrator.** The admin seeds each listed asset's pool once, can list a new asset after a public 7-day timelock, and can upgrade the vault's code after a public 7-day timelock. The admin may give up upgrades (`renounce_upgrades`) or every power (`renounce`), irreversibly.
 7. **Skyhitz trades the vault too.** Skyhitz runs an arbitrage bot with its own funds, from a dedicated account published at [skyhitz.io/api/v1/bot](https://skyhitz.io/api/v1/bot) with every trade it makes. When the vault pays more for an asset than the Stellar DEX does, it buys that asset on the DEX and sells it into the vault. It pays the same fees and follows the same rules as everyone, and its code is public: it has no access to anything other traders don't, but it may take a price gap before you do.
-8. **HITZ Terminal payments are vault swaps.** A paid plan of the HITZ Terminal is paid in USDC or XLM through one vault swap that buys HITZ and sends it to the treasury. You receive access to the Terminal's data, not HITZ, and the vault keeps its fee as on any other trade. The swap is final once it lands on chain. Terminal data is for the subscriber's own use, may not be redistributed or resold, and is information only, not advice (Section VI).
+8. **HITZ Terminal payments are vault swaps.** A paid plan of the HITZ Terminal is paid in USDC or XLM through one vault swap that buys HITZ and sends it to the treasury. You receive access to the Terminal's data, not HITZ, and the vault keeps its fee as on any other trade. The swap is final once it lands on chain. Terminal data, the line of least resistance included, is for the subscriber's own use, may not be redistributed or resold, and is information only, not advice (Section VI).
 
 ---
 
@@ -114,6 +114,16 @@ These values are not, and shall not be interpreted as:
 - Legal advice regarding the regulatory status of digital assets
 
 The Protocol is provided "as is," without warranty of any kind, express or implied. The developers expressly disclaim all warranties including fitness for a particular purpose, merchantability, and non-infringement.
+
+### The line of least resistance
+
+The HITZ Terminal also shows XLM's **line of least resistance**. Once a day, a fixed and published rule combines five sources (a trend rule, the 200-day average, a stretch reading, short squeezes, and leverage and order-flow readings) into one call for the next 72 hours: up, down or neutral, with a price level each way. Because it is a call and not only data, the following also applies to it:
+
+- **It is an experiment, not a validated signal.** It is recorded as a paper test whose registered score runs after February 7, 2027. It may fail that test, and it may be wrong for any length of time.
+- **It is information only.** It is one call for everyone, made by a fixed rule, and takes no account of anyone's circumstances or goals. It is not a recommendation to buy, sell or hold XLM, HITZ or any other asset, and not a forecast of any asset's value. Its levels mark what the test scores, not a price anyone should expect or trade at. Any decision you make with it is yours alone.
+- **Its record is a hit rate, not a return.** Every call is shown with its outcome, misses included: whether the level in the call's direction was touched before the other one. No profit, loss or return is computed, shown or implied, and a past hit rate does not predict the next call.
+- **A plan buys timing, not advice.** Free visitors see each call 72 hours after it is made; paid plans see it as it is made. Payment buys that access and nothing more: no advice, no management of any asset, and no share of any result.
+- **The rule can change.** A new version of the rule is tested and recorded apart from the old one, and the old one's record stays published.
 
 ---
 

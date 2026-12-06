@@ -153,7 +153,7 @@ function terminal(): string {
     `Pay in USDC or XLM: one transaction swaps your payment for HITZ in the Sovereign Vault and sends it to the treasury. You never hold HITZ. The free plan needs no sign-in. Read the ${link("legal disclosure", `${REPO_FILES}/LEGAL.md`)} before paying.`,
     ...plans,
     "## The same data, from your code",
-    `Every panel is an endpoint under \`${TERMINAL_API_URL}\`. Without a key you get the free shape (an hour behind, hourly bins, a week). Pro and Institutional keys get live data at the plan's resolution and history. Times are ISO dates or milliseconds; answers carry a \`meta\` block saying exactly what window you got.`,
+    `Every panel is an endpoint under \`${TERMINAL_API_URL}\`. Without a key you get the free shape (an hour behind, hourly bins, a week, and each line of least resistance call once its 72 hours are over). Pro and Institutional keys get live data at the plan's resolution and history. Times are ISO dates or milliseconds; answers carry a \`meta\` block saying exactly what window you got.`,
     fence("bash", TERMINAL_CURL),
     list(TERMINAL_ENDPOINTS.map(([route, what]) => `\`${route}\`: ${what}`)),
     `How an agent registers for a key and uses it: ${link(`${SITE_URL}/auth.md`, "/auth.md")}`,

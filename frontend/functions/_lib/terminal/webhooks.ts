@@ -20,6 +20,9 @@ export const ALERT_KINDS = [
   "onchain_liquidation",
   "debt_near_liquidation",
   "catalyst",
+  // The line of least resistance: each call as it is made, and each outcome (misses included) once scored.
+  "resistance_call",
+  "resistance_outcome",
 ] as const;
 
 export interface Alert {
@@ -89,6 +92,27 @@ export const sendHttp: Send = async (url, body, headers) => {
     clearTimeout(timer);
   }
 };
+
+/** The data worker's MarketData methods, as the MARKET service binding exposes them. */
+type AlertSource = Partial<Record<string, (args: { fromMs: number; toMs: number; limit: number }) => Promise<unknown>>>;
+
+/**
+ * What the cron pushes: the alert feed, and each line-of-least-resistance call and outcome. Those come from their
+ * own method, so the free alert feed (/data/alerts, the feed alone) never carries a call. A data worker that lacks
+ * the method (deployed after this site) leaves the feed flowing; a feed that fails fails the run, as before.
+ */
+export async function webhookAlerts(m: AlertSource, fromMs: number, toMs: number): Promise<Alert[]> {
+  // Called as methods: on a service binding every property is a remote stub.
+  const ask = async (method: string) => ((await m[method]!({ fromMs, toMs, limit: 500 })) as { alerts?: Alert[] }).alerts ?? [];
+  const [feed, calls] = await Promise.all([
+    ask("terminalAlerts"),
+    ask("terminalResistanceAlerts").catch((err) => {
+      console.error("[terminal] resistance alerts", err instanceof Error ? err.message : String(err));
+      return [] as Alert[];
+    }),
+  ]);
+  return [...feed, ...calls];
+}
 
 export const CURSOR_KEY = "alerts_cursor";
 /** Alerts arrive late (Coinalyze runs up to 25 minutes behind, transfers every 10): each run looks back this far. */

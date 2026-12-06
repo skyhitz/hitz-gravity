@@ -9,7 +9,7 @@ import { reconcileCheckouts } from "../_lib/terminal/checkout";
 import { notifyPurchases } from "../_lib/terminal/notify";
 import { handleTerminal, type Market } from "../_lib/terminal/routes";
 import { pruneDeliveries } from "../_lib/terminal/store";
-import { deliverAlerts, sendHttp, type Alert } from "../_lib/terminal/webhooks";
+import { deliverAlerts, sendHttp, webhookAlerts } from "../_lib/terminal/webhooks";
 import type { Env } from "../_lib/types";
 
 const market = (env: Env) => (env.MARKET ?? null) as Market | null;
@@ -64,7 +64,7 @@ export async function runTerminalJobs(env: Env) {
   if (m) {
     alerts = await deliverAlerts({
       db: env.DB,
-      alerts: async (fromMs, toMs) => ((await m.terminalAlerts({ fromMs, toMs, limit: 500 })) as { alerts: Alert[] }).alerts,
+      alerts: (fromMs, toMs) => webhookAlerts(m, fromMs, toMs),
       send: sendHttp,
       terminalSecret: await terminalSecret(env.MASTER_SECRET),
       nowMs: now,
