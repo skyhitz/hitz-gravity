@@ -1,5 +1,5 @@
 {
- "note": "The data worker's answer to GET /api/terminal/data/resistance at 18:00 UTC on Dec 6, 2026: H55's production record (34 calls), with the vote now computed on a synthetic falling market (stellar-arbitrage src/services/__tests__/terminalResistance.test.ts). paid: Trader and up; free: the Free plan, 72 hours back.",
+ "note": "The data worker's answer to GET /api/terminal/data/resistance at 18:00 UTC on Dec 6, 2026: H55's production record (34 calls), with the vote now computed on a synthetic falling market (stellar-arbitrage src/services/__tests__/terminalResistance.test.ts). paid: Trader and up; free: the Free plan, 72 hours back. Its sources' up, down, expected and lift fields were added on Dec 7, 2026, from the same code on the same record.",
  "paid": {
   "model": {
    "id": "v1",
@@ -1736,17 +1736,29 @@
     "trend": {
      "votes": 31,
      "withOutcome": 21,
-     "share": 0.6774193548387096
+     "share": 0.6774193548387096,
+     "up": 0,
+     "down": 31,
+     "expected": 0.6774193548387096,
+     "lift": 0
     },
     "ma200": {
      "votes": 31,
      "withOutcome": 21,
-     "share": 0.6774193548387096
+     "share": 0.6774193548387096,
+     "up": 0,
+     "down": 31,
+     "expected": 0.6774193548387096,
+     "lift": 0
     },
     "leverage": {
      "votes": 14,
      "withOutcome": 4,
-     "share": 0.2857142857142857
+     "share": 0.2857142857142857,
+     "up": 14,
+     "down": 0,
+     "expected": 0.3225806451612903,
+     "lift": -0.036866359447004615
     }
    },
    "byScore": [
@@ -3734,17 +3746,29 @@
     "trend": {
      "votes": 31,
      "withOutcome": 21,
-     "share": 0.6774193548387096
+     "share": 0.6774193548387096,
+     "up": 0,
+     "down": 31,
+     "expected": 0.6774193548387096,
+     "lift": 0
     },
     "ma200": {
      "votes": 31,
      "withOutcome": 21,
-     "share": 0.6774193548387096
+     "share": 0.6774193548387096,
+     "up": 0,
+     "down": 31,
+     "expected": 0.6774193548387096,
+     "lift": 0
     },
     "leverage": {
      "votes": 14,
      "withOutcome": 4,
-     "share": 0.2857142857142857
+     "share": 0.2857142857142857,
+     "up": 14,
+     "down": 0,
+     "expected": 0.3225806451612903,
+     "lift": -0.036866359447004615
     }
    },
    "byScore": [
