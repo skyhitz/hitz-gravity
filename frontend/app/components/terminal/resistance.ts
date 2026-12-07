@@ -88,6 +88,19 @@ export interface Rate {
   share: number | null;
 }
 
+/** A source's up and down votes on scored days, and how many matched the level that came first. */
+export interface SourceRecord {
+  votes: number;
+  withOutcome: number;
+  share: number | null;
+  up: number;
+  down: number;
+  /** The share the base rate alone gives the sides it voted: a vote that only follows a trending market scores this. */
+  expected: number | null;
+  /** share minus expected: what it adds over the base rate (0.05 is 5 points). */
+  lift: number | null;
+}
+
 export interface Accuracy {
   recorded: number;
   scored: number;
@@ -113,7 +126,7 @@ export interface Accuracy {
   byDirection: { up: Rate; down: Rate };
   neutral: { calls: number; upFirst: number; downFirst: number };
   outcomes: { up: number; down: number; neither: number; gap: number };
-  sources: Record<string, { votes: number; withOutcome: number; share: number | null }>;
+  sources: Record<string, SourceRecord>;
   byScore: { score: number; right: number; n: number; share: number | null }[];
   series: { day: string; madeAt: number; right: number; n: number; share: number; trendRight: number; trendShare: number }[];
   hoursToTouch: { hit: number | null; miss: number | null };
@@ -250,7 +263,7 @@ export interface WeightRow {
   /** Its vote now (paid plans). */
   now: Vote | null;
   /** How often its up or down votes matched the level that came first, over the record. */
-  record: { votes: number; withOutcome: number; share: number | null } | null;
+  record: SourceRecord | null;
   sides: Side[];
   what: string;
   tested: string;
@@ -328,6 +341,19 @@ export function agreement(record: RecordedCall[]): { same: number; n: number } {
 // ─── The accuracy figures ─────────────────────────────────────────────────────
 
 export const pctText = (share: number | null | undefined): string => (share === null || share === undefined ? "n/a" : `${Math.round(share * 100)}%`);
+
+/** A source's lift over the base rate, in whole points: `+5 points`, `+1 point`, `-4 points`, `0 points`; n/a without one. */
+export function liftText(lift: number | null | undefined): string {
+  if (lift === null || lift === undefined) return "n/a";
+  const p = Math.round(lift * 100) || 0; // never "-0"
+  return `${p > 0 ? "+" : ""}${p} ${Math.abs(p) === 1 ? "point" : "points"}`;
+}
+
+/** Where a source's bar is marked (its base rate) and its lift; null from a data worker without them yet (deployed out of order). */
+export function sourceBase(r: Partial<SourceRecord>): { at: number; base: string; lift: string } | null {
+  if (typeof r.expected !== "number") return null;
+  return { at: r.expected, base: pctText(r.expected), lift: liftText(r.lift) };
+}
 
 export function hoursText(h: number | null): string {
   if (h === null) return "n/a";

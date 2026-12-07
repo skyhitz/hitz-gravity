@@ -29,6 +29,7 @@ import {
   pctText,
   RESULT_NAME,
   signed,
+  sourceBase,
   stamp,
   summary,
   upgradePlan,
@@ -41,6 +42,7 @@ import {
   type ModelInfo,
   type RecordedCall,
   type ResistanceView,
+  type SourceRecord,
   type WeightRow,
 } from "./resistance";
 
@@ -424,12 +426,12 @@ function AccuracySection({ v }: { v: ResistanceView }) {
             )}
           </div>
           <div>
-            <h4 className="text-[10px] uppercase tracking-[0.14em] text-muted mb-1">By source: its up or down votes that matched the outcome</h4>
-            <ul className="space-y-1">
+            <h4 className="text-[10px] uppercase tracking-[0.14em] text-muted mb-1">By source: votes that matched the outcome, against the base rate</h4>
+            <ul className="space-y-1.5">
               {v.model.sources.map((src) => {
                 const r = a.sources[src.key];
                 return r ? (
-                  <ShareRow key={src.key} label={names.get(src.key) ?? src.key} right={r.withOutcome} n={r.votes} share={r.share} />
+                  <SourceRow key={src.key} label={names.get(src.key) ?? src.key} r={r} />
                 ) : (
                   <li key={src.key} className="grid grid-cols-[8.5rem_1fr] gap-2">
                     <span className="text-muted truncate">{src.name}</span>
@@ -438,6 +440,9 @@ function AccuracySection({ v }: { v: ResistanceView }) {
                 );
               })}
             </ul>
+            <p className="mt-1.5 text-muted-soft leading-snug">
+              Lift is a source&apos;s hit rate minus the base rate of the sides it voted. A source that only follows a trending market scores high and adds nothing.
+            </p>
           </div>
           <p className="text-muted">
             Time to the first touch (median): {hoursText(a.hoursToTouch.hit)} for a hit, {hoursText(a.hoursToTouch.miss)} for a miss.
@@ -459,6 +464,28 @@ function ShareRow({ label, right, n, share }: { label: string; right: number; n:
       <span className="font-mono tabular-nums text-right">
         {right} of {n} <span className="text-muted">{pctText(share)}</span>
       </span>
+    </li>
+  );
+}
+
+/** A source's hit rate, its bar marked at the base rate of the sides it voted, and its lift over that. */
+function SourceRow({ label, r }: { label: string; r: SourceRecord }) {
+  const b = sourceBase(r);
+  return (
+    <li className="grid grid-cols-[8.5rem_1fr_5.5rem] items-center gap-x-2">
+      <span className="text-muted truncate">{label}</span>
+      <span className="relative h-2 rounded-sm bg-border-soft" aria-hidden>
+        <span className="absolute inset-y-0 left-0 rounded-sm" style={{ width: `${(r.share ?? 0) * 100}%`, background: CALL_LINE }} />
+        {b ? <span className="absolute inset-y-[-2px] w-px bg-foreground/70" style={{ left: `${b.at * 100}%` }} title={`Base rate ${b.base}`} /> : null}
+      </span>
+      <span className="font-mono tabular-nums text-right">
+        {r.withOutcome} of {r.votes} <span className="text-muted">{pctText(r.share)}</span>
+      </span>
+      {b ? (
+        <span className="col-start-2 col-span-2 text-muted-soft">
+          Base rate {b.base}, lift <span className="font-mono tabular-nums text-foreground/85">{b.lift}</span>
+        </span>
+      ) : null}
     </li>
   );
 }

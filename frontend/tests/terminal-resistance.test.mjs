@@ -16,10 +16,12 @@ import {
   hoursText,
   ledgerCells,
   levelsOf,
+  liftText,
   needleAngle,
   nowMark,
   outcomeLine,
   pctText,
+  sourceBase,
   summary,
   upgradePlan,
   weightRows,
@@ -149,8 +151,8 @@ test("what carries the weight: each source's vote, its share of the call's side,
   ]);
   assert.match(rows[0].reading, /^Out of XLM since/);
   assert.equal(rows[0].now, "down");
-  assert.deepEqual(rows[0].record, { votes: 31, withOutcome: 21, share: 21 / 31 });
-  assert.deepEqual(rows[4].record, { votes: 14, withOutcome: 4, share: 4 / 14 });
+  assert.deepEqual(rows[0].record, { votes: 31, withOutcome: 21, share: 21 / 31, up: 0, down: 31, expected: 21 / 31, lift: 0 });
+  assert.deepEqual(rows[4].record, { votes: 14, withOutcome: 4, share: 4 / 14, up: 14, down: 0, expected: 10 / 31, lift: 4 / 14 - 10 / 31 });
   assert.equal(rows[2].record, null);
   assert.equal(rows[0].tested, v1.sources[0].tested);
   // Free: the votes as recorded, with no reading now.
@@ -186,6 +188,21 @@ test("the accuracy figures: hits next to the trend rule, the base rate, a coin f
   assert.equal(dayAt(FIX.paid.accuracy.series[0].madeAt), "Nov 3");
   const empty = summary({ ...FIX.paid.accuracy, hit: { right: 0, n: 0, share: null }, baseRate: { up: 0, down: 0, n: 0 } });
   assert.deepEqual([empty.hit.value, empty.base.sub], ["n/a", "No call scored yet"]);
+});
+
+test("by source: each source's hit rate next to the base rate of the sides it voted, and its lift over it", () => {
+  const s = FIX.paid.accuracy.sources;
+  // Down on every scored day while down came first 21 of 31 times: as right as the base rate, so no lift.
+  assert.deepEqual([pctText(s.ma200.share), pctText(s.ma200.expected), liftText(s.ma200.lift)], ["68%", "68%", "0 points"]);
+  // Up on 14 days, right on 4, against 10 of 31 for up on any day.
+  assert.deepEqual([pctText(s.leverage.share), pctText(s.leverage.expected), liftText(s.leverage.lift)], ["29%", "32%", "-4 points"]);
+  assert.deepEqual([liftText(0.051), liftText(0.01), liftText(-0.004), liftText(0), liftText(null), liftText(undefined)], ["+5 points", "+1 point", "0 points", "0 points", "n/a", "n/a"]);
+  assert.deepEqual(sourceBase(s.leverage), { at: 10 / 31, base: "32%", lift: "-4 points" });
+});
+
+test("by source: a data worker deployed before the lift fields leaves the rows without a base rate, not n/a", () => {
+  assert.equal(sourceBase({ votes: 14, withOutcome: 4, share: 4 / 14 }), null);
+  assert.equal(sourceBase({ votes: 14, withOutcome: 4, share: 4 / 14, up: 14, down: 0, expected: null, lift: null }), null);
 });
 
 test("the plan note: Free sees each call 72 hours late, and the plan that opens it live", () => {
