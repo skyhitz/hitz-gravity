@@ -521,6 +521,8 @@ test("without an answer worth using from Aquarius, the SDEX carries the trade, a
     ["HTTP 429", (l) => (l.rateLimit = (call) => call.startsWith("aquarius"))],
     ["a route that ends in another token", (l) => (l.aqua = { ...good, endsIn: HITZ })],
     ["a router that refuses", (l) => (l.aqua = { ...good, fails: true })],
+    // Its testnet pools run another contract's code by reference, which SDK 15 can't read.
+    ["a pool in a format newer than the SDK", (l) => (l.aqua = { ...good, transactionData: "bmV3ZXI=" })],
   ];
   for (const [what, breakIt] of cases) {
     const { ledger, run } = withAquarius(good);

@@ -103,7 +103,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     sdex: bids || asks ? { bid, ask, ...(bids && { bids }), ...(asks && { asks }) } : { bid, ask },
     /** Aquarius: what its pools pay, as `{ bid, ask }`; `says: { bid, ask }` when its route finder promises
      *  something else, `endsIn` when the route it names ends in another token, `fails` when its router
-     *  refuses every swap. null: no route. */
+     *  refuses every swap, `transactionData` for what the simulation of a swap says it touches. null: no route. */
     aqua: null,
     pools: pools.map((p) => ({ ...p, updated: BigInt(Math.floor(time)) })),
     /** Every HTTP request the bot made: "horizon /accounts", "rpc sendTransaction" ("rpc2 ..." to the backup),
@@ -392,7 +392,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
           latestLedger: ledgerSeq,
           minResourceFee: resourceFee.toString(),
           results: [{ auth: [], xdr: retval.toXDR("base64") }],
-          transactionData: new StellarSdk.SorobanDataBuilder().setResources(Number(instructions), 260, 1400).setResourceFee(resourceFee.toString()).build().toXDR("base64"),
+          transactionData: (call?.name === "swap_chained" && ledger.aqua.transactionData) || new StellarSdk.SorobanDataBuilder().setResources(Number(instructions), 260, 1400).setResourceFee(resourceFee.toString()).build().toXDR("base64"),
           events: [],
           ...(ledger.stateChanges && { stateChanges: ledger.stateChanges }),
         });

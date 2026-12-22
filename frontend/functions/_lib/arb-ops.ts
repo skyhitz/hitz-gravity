@@ -10,8 +10,9 @@
 // Every action lands in D1 (`arb_runs`), the last run in KV (`arb:last`). The
 // guards stop bad luck from compounding: a 24-hour pause after three round
 // trips in a day stopped halfway, a realized loss (what failed legs cost
-// included), or an hour of failing runs; and a message to the operator (once a day per kind) for those, for
-// low funds and for a key that isn't the account's.
+// included), or an hour of failing runs; and a message to the operator (once
+// a day per kind) for those, for low funds and for a key that isn't the
+// account's.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { DEFAULTS, runOnce, type AquariusConfig, type ArbReport, type Io, type Venue } from "./arb.ts";

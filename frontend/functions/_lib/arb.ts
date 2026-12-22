@@ -1,29 +1,32 @@
-// Arbitrage between the HITZ Sovereign Vault and the Stellar DEX (SDEX).
+// Arbitrage between the HITZ Sovereign Vault and the market: the Stellar DEX
+// (SDEX) or Aquarius, whichever pays more.
 //
 // The vault prices XLM against USDC through HITZ (XLM → HITZ → USDC in one
 // `swap` call) and has no oracle, so its XLM/USDC rate drifts away from the
 // market until someone trades it back. Each run:
 //
-//   1. reads the vault's pools, the bot's balances, and the SDEX's XLM/USDC
-//      order book;
+//   1. reads the vault's pools, the bot's balances, the SDEX's XLM/USDC order
+//      book and Aquarius's prices;
 //   2. sizes the vault trade that earns the most once it is bought back on
-//      the SDEX, offer by offer, with the exact port of the contract math
-//      (vaultMath.ts);
-//   3. if that clears the profit floor after the fees the simulation asks
-//      for, buys the asset back on the SDEX FIRST (a path payment that must
-//      return more than the vault leg will sell), and only then swaps in the
-//      vault, with a minimum equal to what the SDEX leg spent.
+//      either market, with the exact port of the contract math (vaultMath.ts),
+//      and picks the market that returns more for it after its network fee;
+//   3. if that clears the profit floor after the fees the simulations ask
+//      for, buys the asset back there FIRST (a leg that must return more than
+//      the vault leg will sell), and only then swaps in the vault, with a
+//      minimum equal to what the market leg spent.
 //
-// The order matters. The SDEX price is the one that can move or turn out not
-// to be there; the vault's is fixed by its reserves. A buy-back that fails
-// costs a 0.00001 XLM fee and nothing reaches the vault, so the vault's fee
-// (2% at least) is never paid on a quote that vanished. A round trip that
-// finishes is a profit by construction: both minimums are enforced on chain.
+// The order matters. The market's price is the one that can move or turn out
+// not to be there; the vault's is fixed by its reserves. A buy-back that fails
+// costs its network fee (usually 0.00001 XLM on the SDEX, 0.003 on Aquarius)
+// and nothing reaches the vault, so the vault's fee (2% at least) is never
+// paid on a quote that vanished. A round trip that finishes is a profit by
+// construction: both minimums are enforced on chain, and the first counts the
+// fees (all but what a surge can add to the vault leg's, see VAULT_BID_SHARE).
 // If the vault leg then fails (someone else traded first), what is left is a
-// plain conversion at the SDEX price.
+// plain conversion at the market's price.
 //
 // When there is nothing to trade and the inventory is lopsided, it converts
-// back toward half XLM, half USDC on the SDEX.
+// back toward half XLM, half USDC, on the better market too.
 //
 // The same module runs in the Worker cron (arb-worker.ts), from Node
 // (scripts/arb-bot.mjs) and in the replay on past prices
@@ -84,8 +87,8 @@ export interface ArbConfig {
  * the SDEX's prices of Jun 12 to Nov 11, 2026 at the vault's depth then, 0.02
  * XLM kept the vault 2.1% from the market on average (8.6% with no bot) on
  * about 7 trades a day of 5 XLM, each earning about 0.6% (ARB_BOT.md). The 30
- * basis points cover the SDEX moving while a leg lands: it moved more than
- * that within a minute 1.8% of the time.
+ * basis points cover the market moving while a leg lands: the SDEX moved more
+ * than that within a minute 1.8% of the time.
  */
 export const DEFAULTS = {
   minProfitXlm: 0.02,
@@ -116,7 +119,7 @@ export interface ArbReport {
   mode: "live" | "dry-run";
   address: string;
   /** none: nothing worth doing · would-trade: a dry run found a trade · trade: both legs done ·
-   *  trade-incomplete: the SDEX leg ran and the vault leg didn't · missed: the SDEX leg didn't go
+   *  trade-incomplete: the market leg ran and the vault leg didn't · missed: the market leg didn't go
    *  through, so nothing changed · rebalance · setup: the USDC trustline was added · skip · error */
   action: "none" | "would-trade" | "trade" | "trade-incomplete" | "missed" | "rebalance" | "setup" | "skip" | "error";
   reason?: string;
@@ -200,12 +203,12 @@ const REF_IN: Record<Side, bigint> = { XLM: 100_000_000n, USDC: 15_000_000n };
 /** What is left of a trade after two hops at the vault's 1% fee floor: no trade keeps more. */
 const FLOOR_KEEP = 0.99 * 0.99;
 /**
- * The SDEX leg spends this much less (basis points) than the least the vault
+ * The market leg spends this much less (basis points) than the least the vault
  * will pay while its leg is valid, so the vault leg always makes it whole.
  * The difference stays in the account as the bought asset.
  */
 const VAULT_TOLERANCE_BPS = 2n;
-/** The SDEX leg may land this far under its quote, never under break-even. */
+/** The market leg may land this far under its quote, never under break-even. */
 const HEDGE_SLIPPAGE_BPS = 30n;
 /** Network fees assumed before the simulation gives the real ones, in XLM (a vault swap costs about 0.002). */
 const FEE_ESTIMATE_XLM = 0.0025;
@@ -230,12 +233,14 @@ const CLASSIC_BID = 10_000n;
  * never over half an XLM. From Nov 16 to Dec 22, 2026 six market legs bid 0.001 XLM in a surge and
  * never landed; in five of them a quarter of the trade beats the going rate of every ledger the leg
  * was valid for. Four vault legs met contract calls paying 0.05 XLM and more, over half of what those
- * trades earned: there the second try is the remedy, and it landed three times.
+ * trades earned: there the second try is the remedy, and it landed three times. The vault leg's least
+ * bid is the one cost a round trip isn't sure to earn back: at worst, one that landed at its bare
+ * minimum in a surge ends 0.01 XLM down.
  */
 const MARKET_BID_SHARE = 0.25;
 const VAULT_BID_SHARE = 0.5;
 const MOST_BID = 5_000_000n;
-/** How long each leg stays valid, in seconds. The vault leg is built before the SDEX leg is sent. */
+/** How long each leg stays valid, in seconds. The vault leg is built before the market leg is sent. */
 const HEDGE_VALID_S = 30;
 const VAULT_VALID_S = 60;
 /** The ledger's clock may run this far from ours, in seconds. */
@@ -366,7 +371,7 @@ export interface TradePlan {
   amountIn: bigint;
   /** What the vault pays for amountIn, by the contract's math. */
   vaultOut: bigint;
-  /** What the SDEX leg spends of the bought asset: vaultOut less the tolerance. */
+  /** What the market leg spends of the bought asset: vaultOut less the tolerance. */
   hedgeIn: bigint;
   /** What the market pays for that, in the sold asset. */
   hedgeOut: bigint;
@@ -392,7 +397,7 @@ export interface PlanInput {
 
 /**
  * The round trip that earns the most: sell one asset into the vault and buy
- * it back on the SDEX, in whichever direction pays, sized with the contract's
+ * it back on the market, in whichever direction pays, sized with the contract's
  * own math. Null when nothing pays or the account can't fund the smallest
  * trade. Whether the profit is worth a trade is the caller's call.
  */
@@ -408,7 +413,7 @@ export function planTrade(input: PlanInput): TradePlan | null {
   let best: TradePlan | null = null;
   for (const sell of ["XLM", "USDC"] as const) {
     const buy = other(sell);
-    // Units of the sold asset that one unit of the bought asset buys back on the SDEX.
+    // Units of the sold asset that one unit of the bought asset buys back on the market.
     const backRate = sell === "XLM" ? 1 / market.ask : market.bid;
     const xlmPerSold = sell === "XLM" ? 1 : 1 / market.ask;
     const xlmPerBought = sell === "XLM" ? 1 / market.ask : 1;
@@ -417,7 +422,7 @@ export function planTrade(input: PlanInput): TradePlan | null {
     if (spot * FLOOR_KEEP * backRate <= 1) continue;
     const held = sell === "XLM" ? balances.xlm : balances.usdc;
     const heldBought = sell === "XLM" ? balances.usdc : balances.xlm;
-    // The SDEX leg spends the bought asset before the vault pays any back.
+    // The market leg spends the bought asset before the vault pays any back.
     const fundable = BigInt(Math.floor(Number(heldBought) / spot));
     const maxIn = minBig(held, fundable, sell === "XLM" ? cap : BigInt(Math.floor(Number(cap) * market.bid)));
     if (maxIn < MIN_IN[sell]) continue;
@@ -696,9 +701,9 @@ const horizonAsset = (prefix: string, a: StellarSdk.Asset) =>
     : `${prefix}_asset_type=credit_alphanum4&${prefix}_asset_code=${a.getCode()}&${prefix}_asset_issuer=${a.getIssuer()}`;
 
 /**
- * The SDEX's own XLM/USDC offers. Horizon's path finder is left out on purpose: its better routes
- * through a third asset were mostly gone, or never there, when the leg landed (11 of 47 failed, against
- * 3 of 261 direct ones), the ones that landed got no better price, and it lists five routes at most, so
+ * The SDEX's own XLM/USDC offers. Horizon's path finder is left out on purpose: the better prices it
+ * finds through a third asset mostly weren't there when the leg landed (11 of 47 such legs failed,
+ * against 3 of 261 direct ones, and the rest got no better price), and it lists five routes at most, so
  * they can crowd the direct one out.
  */
 async function readBook(net: Net): Promise<OrderBook> {
@@ -1152,7 +1157,7 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     };
     let leg2 = await sendVaultLeg(vaultLeg);
     // A vault leg that can't have landed (it expired, was refused as too late, or failed on chain) is
-    // simulated again and sent once more, with the same minimum: the SDEX leg's asset is already in
+    // simulated again and sent once more, with the same minimum: the market leg's asset is already in
     // the account. Never after an unknown outcome: the first may still land, and a second try would
     // sell the asset twice. Nor when the vault now pays under the minimum: the simulation says so.
     if (leg2.status === "EXPIRED" || leg2.status === "FAILED" || (leg2.status === "REJECTED" && leg2.code === "txTooLate")) {
