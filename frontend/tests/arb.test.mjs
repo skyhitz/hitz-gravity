@@ -40,6 +40,8 @@ function world({ sdex = SDEX, funds = { xlm: "500", usdc: "50" }, ...options } =
   return { ledger, keypair, address, run: (overrides) => runOnce(botConfig(ledger, keypair, overrides)) };
 }
 const sent = (ledger) => ledger.submitted.map((e) => e.type);
+/** What the account gained, in XLM at the SDEX's ask. */
+const gainOf = (before, after) => xlm(after.xlm - before.xlm) + xlm(after.usdc - before.usdc) / SDEX.ask;
 
 // ─── Sizing ──────────────────────────────────────────────────────────────────
 
@@ -212,6 +214,19 @@ test("the two legs carry minimums that make a finished round trip a profit", asy
   assert.ok(units(hedge.op.destMin) >= vault.call.amountIn + 21_752n, `dest_min ${hedge.op.destMin} for ${xlm(vault.call.amountIn)} XLM sold`);
 });
 
+test("the vault leg is valid for a minute from the sizing of the trade, however long the buy-back takes", async () => {
+  // What the buy-back spends is the least the vault pays within that minute.
+  const { ledger, run } = world();
+  const start = ledger.time;
+  ledger.onSubmit = (entry) => {
+    if (entry.type === "pathPaymentStrictSend") entry.applyAt += 20;
+  };
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.ok(ledger.time > start + 20);
+  assert.equal(Number(ledger.submitted[1].tx.timeBounds.maxTime), start + 60);
+});
+
 test("right after someone traded the vault the other way, a round trip still finishes", async () => {
   const { ledger, address, run } = world();
   // Someone just bought XLM from the vault with 1.8 USDC: its XLM price sits half a percent dislocated.
@@ -228,13 +243,15 @@ test("right after someone traded the vault the other way, a round trip still fin
   assert.ok(after.xlm > before.xlm, "XLM grew");
 });
 
-test("on a thin margin the SDEX leg's minimum is still the amount sold plus the fees", async () => {
+test("on a thin margin the market leg's minimum is still the amount sold plus the fees and its own bid", async () => {
   // 2.6% apart: 3.23 XLM earns 0.29%, less than the 0.3% the buy-back may slip under its quote.
   const { ledger, run } = world({ sdex: { bid: 0.1553, ask: 0.1555 } });
   const report = await run({ minProfitXlm: 0.005, minProfitBps: 0 });
   assert.equal(report.action, "trade", report.error ?? report.reason);
   const [hedge, vault] = ledger.submitted;
-  assert.equal(units(hedge.op.destMin), vault.call.amountIn + 21_752n);
+  // 0.0021752 XLM for the two legs, and the bid in place of the 100 stroops a payment usually pays.
+  assert.ok(hedge.bid >= 10_000n);
+  assert.equal(units(hedge.op.destMin), vault.call.amountIn + 21_752n - 100n + hedge.bid);
 });
 
 test("the mirror round trip sells XLM on the SDEX, then USDC into the vault", async () => {
@@ -471,11 +488,12 @@ test("a trade that only Aquarius's promise made worth it is dropped when its rou
 
 test("a rebalance goes where it pays more, too", async () => {
   const sdex = { bid: 0.1595, ask: 0.1597 };
-  for (const [aqua, type] of [[{ bid: 0.1599, ask: 0.1601 }, "swap_chained"], [{ bid: 0.1593, ask: 0.1599 }, "pathPaymentStrictSend"]]) {
+  // It can wait for a quieter ledger, so it bids no more than the usual.
+  for (const [aqua, type, bid] of [[{ bid: 0.1599, ask: 0.1601 }, "swap_chained", 100_000n], [{ bid: 0.1593, ask: 0.1599 }, "pathPaymentStrictSend", 10_000n]]) {
     const { ledger, address, run } = withAquarius(aqua, { sdex, funds: { xlm: "1000", usdc: "1" } });
     const report = await run();
     assert.equal(report.action, "rebalance", report.error ?? report.reason);
-    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[type, "SUCCESS"]]);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status, e.bid]), [[type, "SUCCESS", bid]]);
     assert.equal(report.venue, type === "swap_chained" ? "aquarius" : "sdex");
     assert.equal(units(report.hedgeLeg.received), ledger.submitted[0].received);
     assert.ok(usdcShare(ledger.account(address), sdex) > 0.45);
@@ -570,10 +588,98 @@ test("what the bot authorizes for a real Aquarius route is what mainnet's own si
   }
 });
 
-// ─── A busy network, and a vault leg that doesn't land ───────────────────────
+// ─── Fee surges ──────────────────────────────────────────────────────────────
 
-/** What the account gained, in XLM at the SDEX's ask. */
-const gainOf = (before, after) => xlm(after.xlm - before.xlm) + xlm(after.usdc - before.usdc) / SDEX.ask;
+test("in a fee surge the market leg pays its way in, up to a quarter of what the trade earns", async () => {
+  // Nov 16 to Dec 22, 2026: six market legs expired on a bid of 0.001 XLM while the network was mostly
+  // charging 0.0023 to 0.12.
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.surge = (entry) => (entry.type === "pathPaymentStrictSend" ? 800_000n : 0n);
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  const [hedge] = ledger.submitted;
+  assert.ok(Math.abs(xlm(hedge.bid) - 0.34735 / 4) < 0.001, `bid ${xlm(hedge.bid)} XLM`);
+  assert.equal(report.hedgeLeg.feeXlm, "0.08", "charged the going rate, not the bid");
+  const gained = gainOf(before, ledger.account(address));
+  assert.ok(Math.abs(report.profitXlm - gained) < 1e-6, `reported ${report.profitXlm}, gained ${gained}`);
+  assert.ok(gained > 0.26);
+});
+
+test("...and the vault leg, up to half of what is left", async () => {
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.surge = (entry) => (entry.type === "swap" ? 1_700_000n : 0n);
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.deepEqual(ledger.submitted.map((e) => e.status), ["SUCCESS", "SUCCESS"], "on the first try");
+  assert.ok(gainOf(before, ledger.account(address)) > 0.17);
+  // With less left, because the first leg paid its way in too, it bids less.
+  const both = world();
+  both.ledger.surge = () => 800_000n;
+  const second = await both.run();
+  assert.equal(second.action, "trade", second.error ?? second.reason);
+  const [, dear] = both.ledger.submitted;
+  const [, usual] = ledger.submitted;
+  assert.ok(Math.abs(xlm(usual.bid - dear.bid) - 0.08 / 2) < 0.0005, `bid ${xlm(usual.bid)}, then ${xlm(dear.bid)} after paying 0.08 XLM`);
+});
+
+test("an Aquarius leg pays its way in too", async () => {
+  const { ledger, run } = withAquarius({ bid: 0.1497, ask: 0.14988 });
+  ledger.surge = () => 800_000n;
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [["swap_chained", "SUCCESS"], ["swap", "SUCCESS"]]);
+  assert.equal(units(report.hedgeLeg.feeXlm), 28_478n + 800_000n);
+});
+
+test("a surge dearer than the trade is worth is left alone, at no cost", async () => {
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.surge = () => 1_000_000n;
+  const report = await run();
+  assert.equal(report.action, "missed");
+  assert.equal(report.hedgeLeg.status, "EXPIRED");
+  assert.deepEqual(ledger.account(address), before);
+});
+
+test("the bids follow the size of the profit, between the least a contract call needs and half an XLM", async () => {
+  // About the smallest trade the floor lets through: 5.1 XLM of it, earning 0.0235.
+  const small = world({ sdex: { bid: 0.1547, ask: 0.1549 } });
+  const report = await small.run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  const bids = small.ledger.submitted.map((e) => Number(e.bid));
+  assert.ok(Math.abs(bids[0] - 0.25 * report.plan.profitXlm * 1e7) <= 1, `the market leg bid ${bids[0]}`);
+  assert.ok(Math.abs(bids[1] - 0.5 * report.profitXlm * 1e7) < 200, `the vault leg bid ${bids[1]}`);
+  // The market leg cost most of its bid: half of what is left is under what the vault leg always bids.
+  const dear = world({ sdex: { bid: 0.1547, ask: 0.1549 } });
+  dear.ledger.surge = (entry) => (entry.type === "pathPaymentStrictSend" ? 58_000n : 0n);
+  assert.equal((await dear.run()).action, "trade");
+  assert.equal(dear.ledger.submitted[1].bid, 100_000n);
+  // The SDEX a third lower: the trade earns tens of XLM.
+  const large = world({ sdex: { bid: 0.0999, ask: 0.1 } });
+  const earned = await large.run();
+  assert.equal(earned.action, "trade", earned.error ?? earned.reason);
+  assert.ok(earned.profitXlm > 20, `earned ${earned.profitXlm} XLM`);
+  assert.deepEqual(large.ledger.submitted.map((e) => e.bid), [5_000_000n, 5_000_000n]);
+});
+
+test("a finished trade is a profit even if the market slips and the network charges every stroop bid", async () => {
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.surge = (entry) => entry.bid;
+  ledger.onSubmit = (entry) => {
+    // 0.29% against the leg, just inside the 0.3% it accepts.
+    if (entry.type === "pathPaymentStrictSend") ledger.sdex = { bid: SDEX.bid * 1.0029, ask: SDEX.ask * 1.0029 };
+  };
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  const gained = gainOf(before, ledger.account(address));
+  assert.ok(gained > 0.1, `gained ${gained} XLM`);
+  assert.ok(Math.abs(report.profitXlm - gained) < 1e-4, `reported ${report.profitXlm}, gained ${gained}`);
+});
+
+// ─── A busy network, and a vault leg that doesn't land ───────────────────────
 
 test("a vault leg that needs 4% more instructions than its simulation counted still lands", async () => {
   // Nov 12, 2026 on mainnet: a vault leg used 2,549,045 instructions against the 2,548,826 its

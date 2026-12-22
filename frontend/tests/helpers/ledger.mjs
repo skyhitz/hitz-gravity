@@ -35,6 +35,7 @@ export const MAINNET_POOLS = [
 const UNIT = 10_000_000n;
 const BASE_RESERVE = 5_000_000n;
 const CLASSIC_FEE = 100n;
+const SOROBAN_FEE = 200n;
 /** What a vault swap's simulation counts on mainnet, before the RPC's margin (Nov 16, 2026). */
 const RAW_INSTRUCTIONS = 2_576_718n;
 /** ...and what an Aquarius swap through one pool counts and asks for in fees (Dec 22, 2026). */
@@ -107,6 +108,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     onSubmit: null, // (entry) => void, right after a transaction is accepted
     onApplied: null, // (entry) => void, right after a transaction is applied
     drop: null, // (entry) => boolean: accepted, then never included
+    surge: null, // (entry) => bigint: the going inclusion fee in stroops; a lower bid is never included, and whoever is pays it
     rpcDown: null, // (method) => boolean: answer that RPC call with HTTP 503
     horizonDown: null, // (path) => boolean
     rateLimit: null, // (call) => boolean: answer with HTTP 429; call as in `calls`, e.g. "rpc sendTransaction"
@@ -190,7 +192,10 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     pending = pending.filter((e) => e.applyAt > ledger.time);
     for (const entry of due) {
       ledgerSeq++;
-      if (ledger.drop?.(entry) || Number(entry.tx.timeBounds.maxTime) < entry.applyAt) {
+      const usual = entry.op.type === "invokeHostFunction" ? SOROBAN_FEE : CLASSIC_FEE;
+      const going = ledger.surge?.(entry) ?? usual;
+      entry.inclusionFee = going > usual ? going : usual;
+      if (ledger.drop?.(entry) || entry.bid < entry.inclusionFee || Number(entry.tx.timeBounds.maxTime) < entry.applyAt) {
         entry.status = "DROPPED";
         continue;
       }
@@ -210,6 +215,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
       transactions.set(entry.hash, { status, resultXdr, envelopeXdr: tx.toXDR(), ledger: ledgerSeq, createdAt: Math.floor(entry.applyAt), applicationOrder: 1, feeBump: false, ...extra });
     };
     const failed = (fee, opResult) => done("FAILED", fee, txResult(fee, xdr.TransactionResultResult.txFailed([xdr.OperationResult.opInner(opResult)])));
+    const paid = entry.inclusionFee;
     const succeeded = (fee, opResult, extra) => done("SUCCESS", fee, txResult(fee, xdr.TransactionResultResult.txSuccess([xdr.OperationResult.opInner(opResult)])), extra);
 
     if (op.type === "pathPaymentStrictSend") {
@@ -217,11 +223,11 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
       const sellNative = op.sendAsset.isNative();
       const amount = units(op.sendAmount);
       const out = ledger.sdexOut(sellNative, amount);
-      const spendable = sellNative ? source.xlm - minBalance(source) - CLASSIC_FEE : source.usdc ?? 0n;
-      if (!sellNative && source.usdc === null) return failed(CLASSIC_FEE, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendSrcNoTrust()));
-      if (amount > spendable) return failed(CLASSIC_FEE, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendUnderfunded()));
-      if (out === null) return failed(CLASSIC_FEE, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendTooFewOffers()));
-      if (out < units(op.destMin)) return failed(CLASSIC_FEE, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendUnderDestmin()));
+      const spendable = sellNative ? source.xlm - minBalance(source) - paid : source.usdc ?? 0n;
+      if (!sellNative && source.usdc === null) return failed(paid, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendSrcNoTrust()));
+      if (amount > spendable) return failed(paid, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendUnderfunded()));
+      if (out === null) return failed(paid, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendTooFewOffers()));
+      if (out < units(op.destMin)) return failed(paid, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendUnderDestmin()));
       const dest = accounts.get(op.destination);
       if (sellNative) {
         source.xlm -= amount;
@@ -236,7 +242,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
         asset: op.destAsset.toXDRObject(),
         amount: new xdr.Int64(out.toString()),
       });
-      return succeeded(CLASSIC_FEE, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendSuccess(new xdr.PathPaymentStrictSendResultSuccess({ offers: [], last }))));
+      return succeeded(paid, tr(xdr.PathPaymentStrictSendResult.pathPaymentStrictSendSuccess(new xdr.PathPaymentStrictSendResultSuccess({ offers: [], last }))));
     }
 
     if (op.type === "changeTrust") {
@@ -244,12 +250,12 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
         source.usdc = 0n;
         source.subentries += 1;
       }
-      return succeeded(CLASSIC_FEE, xdr.OperationResultTr.changeTrust(xdr.ChangeTrustResult.changeTrustSuccess()));
+      return succeeded(paid, xdr.OperationResultTr.changeTrust(xdr.ChangeTrustResult.changeTrustSuccess()));
     }
 
     // A contract: the vault's swap, or a swap through Aquarius's router.
     const call = contractCall(tx);
-    const fee = (call?.name === "swap_chained" ? AQUA_RESOURCE_FEE : RESOURCE_FEE) + 200n;
+    const fee = (call?.name === "swap_chained" ? AQUA_RESOURCE_FEE : RESOURCE_FEE) + paid;
     const tr = (r) => xdr.OperationResultTr.invokeHostFunction(r);
     const result = run(call);
     if (result.error) {
@@ -425,7 +431,8 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
       if (soroban && !declared) return reject("txSorobanInvalid");
       if (BigInt(tx.fee) < CLASSIC_FEE + (declared ? declared.resourceFee().toBigInt() : 0n)) return reject("txInsufficientFee");
       const call = contractCall(tx);
-      const entry = { hash, tx, op, type: soroban ? call?.name ?? "invoke" : op.type, call, status: "PENDING", applyAt: (Math.floor(ledger.time / LEDGER_SECONDS) + 1) * LEDGER_SECONDS };
+      const bid = BigInt(tx.fee) - (declared ? declared.resourceFee().toBigInt() : 0n);
+      const entry = { hash, tx, op, bid, type: soroban ? call?.name ?? "invoke" : op.type, call, status: "PENDING", applyAt: (Math.floor(ledger.time / LEDGER_SECONDS) + 1) * LEDGER_SECONDS };
       pending.push(entry);
       ledger.submitted.push(entry);
       ledger.onSubmit?.(entry);

@@ -217,9 +217,23 @@ const AQUARIUS_FEE_XLM = 0.003;
 const AQUARIUS_WITHIN_MS = 3_000;
 /** Instructions asked for on top of what an Aquarius swap's simulation counts (6 to 20 million): 0.00007 XLM of room for its prices to move. */
 const AQUARIUS_LEEWAY = 3_000_000;
-/** Inclusion bids, in stroops. The network charges the going rate up to these. */
-const SOROBAN_BID = "100000";
-const CLASSIC_BID = "10000";
+/**
+ * What a leg bids to get into a ledger, in stroops: at least this much. The network charges everyone
+ * the going rate, usually 100 or 200 stroops, whatever they bid; in a surge, a lower bid waits outside.
+ */
+const SOROBAN_BID = 100_000n;
+const CLASSIC_BID = 10_000n;
+/**
+ * A leg of a trade bids more when the trade is worth more: the market leg up to a quarter of what the
+ * trade should earn, the vault leg up to half of what is left once the market leg has landed, and
+ * never over half an XLM. From Nov 16 to Dec 22, 2026 six market legs bid 0.001 XLM in a surge and
+ * never landed; in five of them a quarter of the trade beats the going rate of every ledger the leg
+ * was valid for. Four vault legs met contract calls paying 0.05 XLM and more, over half of what those
+ * trades earned: there the second try is the remedy, and it landed three times.
+ */
+const MARKET_BID_SHARE = 0.25;
+const VAULT_BID_SHARE = 0.5;
+const MOST_BID = 5_000_000n;
 /** How long each leg stays valid, in seconds. The vault leg is built before the SDEX leg is sent. */
 const HEDGE_VALID_S = 30;
 const VAULT_VALID_S = 60;
@@ -603,14 +617,14 @@ interface VaultView {
   pools: Pool[];
 }
 
-const txOptions = (net: Net, fee: string, validFor: number) => ({
-  fee,
+const txOptions = (net: Net, bid: bigint, validFor: number) => ({
+  fee: bid.toString(),
   networkPassphrase: net.cfg.networkPassphrase,
   timebounds: { minTime: 0, maxTime: Math.floor(net.io.now() / 1000) + validFor },
 });
 
 async function readVault(net: Net): Promise<VaultView> {
-  const tx = new StellarSdk.TransactionBuilder(new StellarSdk.Account(net.cfg.address, "0"), txOptions(net, "100", 30))
+  const tx = new StellarSdk.TransactionBuilder(new StellarSdk.Account(net.cfg.address, "0"), txOptions(net, USUAL_CLASSIC, 30))
     .addOperation(new StellarSdk.Contract(net.cfg.vault).call("pools"))
     .build();
   const sim = await simulate(net, tx);
@@ -769,12 +783,15 @@ async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
   }
 }
 
+/** The inclusion bid of a leg: `share` of what the trade earns, within the least and the most. */
+const bidFor = (earnsXlm: number, share: number, least: bigint) => minBig(MOST_BID, maxBig(least, BigInt(Math.floor(earnsXlm * share * 1e7))));
+
 const legOf = ({ returnValue: _r, result: _x, ...leg }: Sent): Leg => leg;
 const outcome = (leg: Leg) => `${leg.status.toLowerCase()}${leg.code ? `: ${leg.code}` : ""}`;
 
 /** An SDEX conversion back to ourselves, straight from one asset to the other: path payment strict send. */
-function sdexTx(net: Net, source: StellarSdk.Account, sell: Side, amount: bigint, minOut: bigint): StellarSdk.Transaction {
-  return new StellarSdk.TransactionBuilder(source, txOptions(net, CLASSIC_BID, HEDGE_VALID_S))
+function sdexTx(net: Net, source: StellarSdk.Account, sell: Side, amount: bigint, minOut: bigint, bid: bigint): StellarSdk.Transaction {
+  return new StellarSdk.TransactionBuilder(source, txOptions(net, bid, HEDGE_VALID_S))
     .addOperation(
       StellarSdk.Operation.pathPaymentStrictSend({
         sendAsset: net.asset[sell],
@@ -795,8 +812,10 @@ interface MarketLeg {
   out: bigint;
   /** What it costs in network fees when the network isn't busy, in stroops. */
   fee: bigint;
+  /** The least it bids to get into a ledger, in stroops. */
+  leastBid: bigint;
   /** The transaction: it returns at least `minOut`, or fails. */
-  tx: (minOut: bigint) => StellarSdk.Transaction;
+  tx: (minOut: bigint, bid: bigint) => StellarSdk.Transaction;
 }
 
 /** Aquarius's own best route for `amount` of `sell`, as its route finder gives it. Throws without one. */
@@ -867,18 +886,19 @@ export function aquariusSwap(swap: { router: string; user: string; chain: Stella
 async function aquariusLeg(net: Net, account: AccountView, sell: Side, amount: bigint): Promise<MarketLeg> {
   const { api, router } = net.cfg.aquarius!;
   const { chain } = await aquariusRoute(net, api, sell, amount);
-  const build = (minOut: bigint) =>
-    new StellarSdk.TransactionBuilder(accountAt(net, account, 0n), txOptions(net, SOROBAN_BID, HEDGE_VALID_S))
+  const build = (minOut: bigint, bid: bigint) =>
+    new StellarSdk.TransactionBuilder(accountAt(net, account, 0n), txOptions(net, bid, HEDGE_VALID_S))
       .addOperation(aquariusSwap({ router, user: net.cfg.address, chain, tokenIn: net.sac[sell], amountIn: amount, minOut }))
       .build();
-  const sim = await simulate(net, build(1n), AQUARIUS_LEEWAY);
+  const sim = await simulate(net, build(1n, SOROBAN_BID), AQUARIUS_LEEWAY);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(`its swap fails: ${sim.error.split("\n")[0]}`);
   if (StellarSdk.rpc.Api.isSimulationRestore(sim) || !StellarSdk.rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new Error("its swap can't be simulated");
   return {
     venue: "aquarius",
     out: BigInt(StellarSdk.scValToNative(sim.result.retval) as bigint),
     fee: BigInt(sim.minResourceFee) + USUAL_SOROBAN,
-    tx: (minOut) => StellarSdk.rpc.assembleTransaction(build(minOut), sim).build(),
+    leastBid: SOROBAN_BID,
+    tx: (minOut, bid) => StellarSdk.rpc.assembleTransaction(build(minOut, bid), sim).build(),
   };
 }
 
@@ -895,7 +915,8 @@ interface Markets {
  */
 async function bestLeg(net: Net, account: AccountView, { sdex, aquarius }: Markets, sell: Side, amount: bigint, report: ArbReport): Promise<MarketLeg | null> {
   const out = sdex.pays?.(sell, amount) ?? 0n;
-  const onSdex: MarketLeg | null = out > 0n ? { venue: "sdex", out, fee: USUAL_CLASSIC, tx: (minOut) => sdexTx(net, accountAt(net, account, 0n), sell, amount, minOut) } : null;
+  const onSdex: MarketLeg | null =
+    out > 0n ? { venue: "sdex", out, fee: USUAL_CLASSIC, leastBid: CLASSIC_BID, tx: (minOut, bid) => sdexTx(net, accountAt(net, account, 0n), sell, amount, minOut, bid) } : null;
   if (!aquarius?.pays || (aquarius.pays(sell, amount) ?? 0n) <= out) return onSdex;
   try {
     const leg = await aquariusLeg(net, account, sell, amount);
@@ -922,30 +943,30 @@ function amountOf(value: StellarSdk.xdr.ScVal | undefined): bigint | null {
   }
 }
 
-/** The vault leg, simulated and assembled: swap(bot, bot, in, out, amount, minOut). Null when the vault has moved under the minimum. */
-async function vaultSwapTx(
-  net: Net,
-  source: StellarSdk.Account,
-  sell: Side,
-  amountIn: bigint,
-  minOut: bigint
-): Promise<{ tx: StellarSdk.Transaction; simulatedOut: bigint; resourceFee: bigint } | null> {
+/** The vault leg, simulated and ready to be given its bid. */
+interface VaultLeg {
+  simulatedOut: bigint;
+  resourceFee: bigint;
+  tx: (bid: bigint) => StellarSdk.Transaction;
+}
+
+/** The vault leg, `ahead` transactions from now: swap(bot, bot, in, out, amount, minOut). Null when the vault has moved under the minimum. */
+async function vaultLegFor(net: Net, account: AccountView, ahead: bigint, sell: Side, amountIn: bigint, minOut: bigint): Promise<VaultLeg | null> {
   const me = StellarSdk.Address.fromString(net.cfg.address).toScVal();
   const i128 = (v: bigint) => StellarSdk.nativeToScVal(v, { type: "i128" });
-  const tx = new StellarSdk.TransactionBuilder(source, txOptions(net, SOROBAN_BID, VAULT_VALID_S))
-    .addOperation(
-      new StellarSdk.Contract(net.cfg.vault).call(
-        "swap",
-        me,
-        me,
-        StellarSdk.Address.fromString(net.sac[sell]).toScVal(),
-        StellarSdk.Address.fromString(net.sac[other(sell)]).toScVal(),
-        i128(amountIn),
-        i128(minOut)
-      )
-    )
-    .build();
-  const sim = await simulate(net, tx, INSTRUCTION_LEEWAY);
+  const swap = new StellarSdk.Contract(net.cfg.vault).call(
+    "swap",
+    me,
+    me,
+    StellarSdk.Address.fromString(net.sac[sell]).toScVal(),
+    StellarSdk.Address.fromString(net.sac[other(sell)]).toScVal(),
+    i128(amountIn),
+    i128(minOut)
+  );
+  // Valid from now on, whenever the bid is set.
+  const options = txOptions(net, SOROBAN_BID, VAULT_VALID_S);
+  const build = (bid: bigint) => new StellarSdk.TransactionBuilder(accountAt(net, account, ahead), { ...options, fee: bid.toString() }).addOperation(swap).build();
+  const sim = await simulate(net, build(SOROBAN_BID), INSTRUCTION_LEEWAY);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     const first = sim.error.split("\n")[0];
     // Error::Slippage: someone traded between reading the pools and simulating.
@@ -955,7 +976,7 @@ async function vaultSwapTx(
   if (StellarSdk.rpc.Api.isSimulationRestore(sim)) throw new Error("the vault's contract data is archived; restore it first");
   if (!StellarSdk.rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new Error("vault swap simulation returned nothing");
   return {
-    tx: StellarSdk.rpc.assembleTransaction(tx, sim).build(),
+    tx: (bid) => StellarSdk.rpc.assembleTransaction(build(bid), sim).build(),
     simulatedOut: BigInt(StellarSdk.scValToNative(sim.result.retval) as bigint),
     resourceFee: BigInt(sim.minResourceFee),
   };
@@ -1038,30 +1059,36 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     }
 
     // The vault leg is simulated before anything is sent.
-    const prepared = await vaultSwapTx(net, accountAt(net, account, 1n), plan.sell, plan.amountIn, plan.hedgeIn);
-    if (!prepared) {
+    let vaultLeg = await vaultLegFor(net, account, 1n, plan.sell, plan.amountIn, plan.hedgeIn);
+    if (!vaultLeg) {
       report.reason = "the vault moved while the trade was being planned";
       return report;
     }
     const xlmPerSold = plan.sell === "XLM" ? 1 : 1 / market.ask;
     const xlmPerBought = plan.sell === "XLM" ? 1 / market.ask : 1;
-    const feeStroops = prepared.resourceFee + USUAL_SOROBAN + leg.fee;
+    const { amountIn, hedgeIn } = plan;
+    /** What the two legs bring in when they return this much, in XLM, before fees. */
+    const earned = (boughtBack: bigint, paid: bigint) => toNum(boughtBack - amountIn) * xlmPerSold + toNum(paid - hedgeIn) * xlmPerBought;
+    const feeStroops = vaultLeg.resourceFee + USUAL_SOROBAN + leg.fee;
     const feeXlm = toNum(feeStroops);
-    const profitXlm = toNum(leg.out - plan.amountIn) * xlmPerSold + toNum(prepared.simulatedOut - plan.hedgeIn) * xlmPerBought - feeXlm;
+    const profitXlm = earned(leg.out, vaultLeg.simulatedOut) - feeXlm;
     if (profitXlm < floorOf(plan)) {
       report.reason = underFloor(profitXlm, plan);
       return report;
     }
-    // The market leg must return what the vault leg sells plus the fees, whatever the market does meanwhile.
-    const feeInSold = plan.sell === "XLM" ? feeStroops : BigInt(Math.ceil(Number(feeStroops) * market.bid));
+    // The market leg must return what the vault leg sells plus the fees, its whole bid among them,
+    // whatever the market does meanwhile.
+    const bid = bidFor(profitXlm, MARKET_BID_SHARE, leg.leastBid);
+    const atMost = feeStroops - (leg.venue === "aquarius" ? USUAL_SOROBAN : USUAL_CLASSIC) + bid;
+    const feeInSold = plan.sell === "XLM" ? atMost : BigInt(Math.ceil(Number(atMost) * market.bid));
     const hedgeMin = maxBig((leg.out * (10_000n - HEDGE_SLIPPAGE_BPS)) / 10_000n, plan.amountIn + feeInSold);
-    const hedge = leg.tx(hedgeMin);
+    const hedge = leg.tx(hedgeMin, bid);
     report.venue = leg.venue;
     report.plan = {
       sell: plan.sell,
       buy: plan.buy,
       amountIn: fmt(plan.amountIn),
-      vaultOut: fmt(prepared.simulatedOut),
+      vaultOut: fmt(vaultLeg.simulatedOut),
       hedgeIn: fmt(plan.hedgeIn),
       hedgeOut: fmt(leg.out),
       hedgeMin: fmt(hedgeMin),
@@ -1075,7 +1102,6 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
       return report;
     }
     hedge.sign(cfg.keypair!);
-    prepared.tx.sign(cfg.keypair!);
 
     // Leg 1: buy the asset back on the market. If this doesn't go through, nothing has happened.
     const leg1 = await submit(net, hedge);
@@ -1094,25 +1120,28 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     const boughtBack = delivered(leg.venue, leg1) ?? hedgeMin;
     report.hedgeLeg.received = fmt(boughtBack);
 
-    // Leg 2: the vault, which must pay back at least what leg 1 spent.
-    let leg2 = await submit(net, prepared.tx);
-    report.vaultLeg = legOf(leg2);
-    let simulatedOut = prepared.simulatedOut;
-    let firstTryFee = 0n;
+    // Leg 2: the vault, which must pay back at least what leg 1 spent. Its bid is a share of what is
+    // left to earn, now that leg 1's price and fee are known.
+    const feesPaid = () => [report.hedgeLeg, report.vaultFirstTry].reduce((sum, paid) => sum + (paid?.feeXlm ? raw(paid.feeXlm) : 0n), 0n);
+    const sendVaultLeg = async ({ tx, simulatedOut, resourceFee }: VaultLeg) => {
+      const signed = tx(bidFor(earned(boughtBack, simulatedOut) - toNum(feesPaid() + resourceFee), VAULT_BID_SHARE, SOROBAN_BID));
+      signed.sign(cfg.keypair!);
+      const sent = await submit(net, signed);
+      report.vaultLeg = legOf(sent);
+      return sent;
+    };
+    let leg2 = await sendVaultLeg(vaultLeg);
     // A vault leg that can't have landed (it expired, was refused as too late, or failed on chain) is
     // simulated again and sent once more, with the same minimum: the SDEX leg's asset is already in
     // the account. Never after an unknown outcome: the first may still land, and a second try would
     // sell the asset twice. Nor when the vault now pays under the minimum: the simulation says so.
     if (leg2.status === "EXPIRED" || leg2.status === "FAILED" || (leg2.status === "REJECTED" && leg2.code === "txTooLate")) {
       // A failed try used its sequence number; one that never landed didn't.
-      const again = await vaultSwapTx(net, accountAt(net, account, leg2.status === "FAILED" ? 2n : 1n), plan.sell, plan.amountIn, plan.hedgeIn);
+      const again = await vaultLegFor(net, account, leg2.status === "FAILED" ? 2n : 1n, plan.sell, amountIn, hedgeIn);
       if (again) {
-        again.tx.sign(cfg.keypair!);
         report.vaultFirstTry = report.vaultLeg;
-        firstTryFee = leg2.feeXlm ? raw(leg2.feeXlm) : 0n;
-        leg2 = await submit(net, again.tx);
-        report.vaultLeg = legOf(leg2);
-        simulatedOut = again.simulatedOut;
+        vaultLeg = again;
+        leg2 = await sendVaultLeg(again);
       }
     }
     const firstTry = report.vaultFirstTry ? `the vault leg's first try ${outcome(report.vaultFirstTry)}` : "";
@@ -1124,12 +1153,11 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     if (firstTry) report.reason = `${firstTry}; it went through on the second`;
     // The swap returns what it paid. If that can't be read, the simulation's figure stands: the leg
     // succeeded, so it paid at least hedgeIn either way.
-    const paid = amountOf(leg2.returnValue) ?? simulatedOut;
-    report.vaultLeg.received = fmt(paid);
-    const fees = (leg1.feeXlm && leg2.feeXlm ? toNum(raw(leg1.feeXlm) + raw(leg2.feeXlm)) : feeXlm) + toNum(firstTryFee);
+    const paid = amountOf(leg2.returnValue) ?? vaultLeg.simulatedOut;
+    report.vaultLeg = { ...legOf(leg2), received: fmt(paid) };
     report.action = "trade";
-    report.profit = fmt(boughtBack - plan.amountIn);
-    report.profitXlm = Number((toNum(boughtBack - plan.amountIn) * xlmPerSold + toNum(paid - plan.hedgeIn) * xlmPerBought - fees).toFixed(7));
+    report.profit = fmt(boughtBack - amountIn);
+    report.profitXlm = Number((earned(boughtBack, paid) - toNum(feesPaid() + raw(leg2.feeXlm ?? "0"))).toFixed(7));
     return report;
   } catch (err) {
     // Anything unexpected after the buy-back landed still leaves the account one leg in.
@@ -1159,7 +1187,7 @@ async function maybeRebalance(net: Net, account: AccountView, markets: Markets, 
   report.venue = leg.venue;
   if (!net.cfg.live) return report;
   const least = (leg.out * 995n) / 1000n;
-  const tx = leg.tx(least);
+  const tx = leg.tx(least, leg.leastBid);
   tx.sign(net.cfg.keypair!);
   const sent = await submit(net, tx);
   report.hedgeLeg = legOf(sent);
