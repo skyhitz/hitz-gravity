@@ -6,6 +6,7 @@ export const usd = (v: number | null | undefined, digits = 1): string => {
   if (a >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
   if (a >= 1e6) return `$${(v / 1e6).toFixed(digits)}M`;
   if (a >= 1e3) return `$${(v / 1e3).toFixed(digits)}k`;
+  if (v > 0 && v < 0.005) return "<$0.01";
   return `$${v.toFixed(a >= 100 ? 0 : 2)}`;
 };
 
@@ -16,6 +17,16 @@ export const xlm = (v: number | null | undefined): string => {
   if (a >= 1e6) return `${(v / 1e6).toFixed(a >= 1e8 ? 0 : 1)}M`;
   if (a >= 1e3) return `${(v / 1e3).toFixed(0)}k`;
   return v.toFixed(0);
+};
+
+/** An amount of any asset, large or small: 698.5M, 1.2k, 315, 0.0132. */
+export const units = (v: number | null | undefined): string => {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "n/a";
+  if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+  if (v > 0 && v < 0.0001) return "<0.0001";
+  return String(Number(v.toFixed(v >= 100 ? 0 : v >= 1 ? 1 : 4)));
 };
 
 export const pct = (v: number | null | undefined, digits = 2, signed = true): string => {
