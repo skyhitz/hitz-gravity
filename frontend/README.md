@@ -11,7 +11,9 @@ The app trades through the HITZ Sovereign Vault
 talks to it, `app/lib/vaultMath.ts` is an exact port of its fee math (run
 `node --experimental-strip-types scripts/check-vault-math.mjs` to replay the
 contract's golden vectors against it), and `app/components/VaultSwap.tsx` /
-`ReleaseCard.tsx` are the Trade tab and the sell-to-release card. The
+`ReleaseCard.tsx` are the Trade tab and the sell-to-release card. The Trade
+tab offers to split a large purchase of HITZ in two swaps, one through each
+pool (`splitPurchase` in `vaultMath.ts`), when that gets at least 2% more. The
 Worker cron (`functions/_lib/ingest.ts`) turns the vault's events into the
 Monitor's price and liquidity snapshots.
 
