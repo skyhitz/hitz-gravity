@@ -38,9 +38,12 @@ fee surge, below.
 
 ### Two markets
 
-Neither market is always the better one. In a sample taken on Dec 22, 2026
-each won about half of the time, and picking the better one was worth about a
-tenth of a percent of a small trade, less of a large one.
+The buy-back goes to whichever market returns more for it after fees, the SDEX
+or Aquarius. That is usually the SDEX. At a random moment the two are about
+even: in quotes taken every minute for over an hour on Dec 22, 2026, Aquarius
+paid more 45% of the time. But the bot trades when the price has just moved,
+and the SDEX moves first: of its 53 trades of Dec 15 to 22, 2026, Aquarius's
+main pool would have paid more for one.
 
 - **The SDEX** is read as its order book, 50 offers a side, and the leg goes
   straight from one asset to the other. Horizon's path finder also offers
@@ -60,10 +63,11 @@ tenth of a percent of a small trade, less of a large one.
   Aquarius is an extra, never a dependency: it gets three seconds to answer,
   and without it the run goes on with the SDEX.
 
-There is no aggregator in between. Soroswap's needs a key and takes a cut of
-every swap, and it routes into these same pools. Soroswap's own pools and
-Phoenix's, checked in the same sample, rarely paid more and only on the
-smallest trades.
+There is no aggregator in between. Soroswap's needs a key and takes 0.1% of
+every swap, about twice what the SDEX's spread costs the bot. Other pools were
+checked too: Soroswap's own and Phoenix's beat both markets in 1% of those
+quotes, all of them for small trades, and SushiSwap's XLM/USDC pool, which
+charges 0.3%, would have paid more for none of the 53 trades.
 
 ### Why the market leg goes first
 
@@ -93,13 +97,16 @@ The other order would put the 2% fee at risk on every trade for no gain.
 A transaction names the most it will pay to be included, and the network
 charges everyone the going rate, whatever they named: usually 0.00001 or
 0.00002 XLM. In a surge the rate climbs, and a transaction that named less
-waits outside until it expires. Between Nov 16 and Dec 22, 2026 the bot lost six buy-backs that
-way, all of them naming 0.001 XLM.
+waits outside until it expires. Between Nov 16 and Dec 22, 2026 the bot lost
+six buy-backs that way, all of them naming 0.001 XLM.
 
 So what it names follows what the trade is worth: up to a quarter of the
 expected profit for the market leg, up to half of what is left for the vault
 leg, and never more than 0.5 XLM. The least is 0.001 XLM on the SDEX and 0.01
-for a contract call. On a normal day this changes nothing.
+for a contract call. On a normal day this changes nothing. Of the six, it
+would have got the two worth most in (0.14 and 0.68 XLM). Two others met rates
+of up to 0.12 XLM, more than they were worth, and two were no trade at all at
+the SDEX's real price.
 
 The market leg's minimum counts all it may be charged. What a surge adds to
 the vault leg is only known afterwards: a round trip whose first leg landed at
@@ -154,6 +161,14 @@ fees, about nine times what a round trip costs in network fees when it buys
 back on the SDEX, four times on Aquarius. Everything scales with the vault's
 depth: at ten times today's, the same bot would make about 12 round trips a
 day, $50 for itself and $400 in fees for the vault over the same months.
+
+Live, from Nov 16 to Dec 22, 2026, it finished 296 round trips and made
+10.4 XLM, about what the
+[replay of those days](../research/arb-bot-replay/README.md#against-the-live-bot)
+gives when every trade lands. So a trade that fails costs little: the next run
+finds the same gap. A better price on the market leg adds little too, 3.5% if
+every one were 0.1% better than the SDEX's middle price. A vault twice as deep
+adds 67%.
 
 ## Run your own
 

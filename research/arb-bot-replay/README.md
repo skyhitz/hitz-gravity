@@ -61,6 +61,27 @@ From Jun 12 to Nov 11, 2026, at the vault's depth of Nov 11 (about $5,800):
    largest 16 XLM today, so the 150 XLM cap is far away; at 100 times the
    depth it binds.
 
+## Against the live bot
+
+From Nov 16 to Dec 22, 2026, the live bot finished 296 round trips and made
+10.43 XLM. The replay of those days, where every trade lands, gives nearly the
+same, so the 20 buy-backs and 10 runs that failed cost nothing that can be
+measured: the next run finds the same gap. The other rows change one thing
+each:
+
+| | Round trips | Bot's profit |
+|---|---|---|
+| The defaults (SDEX leg 8 basis points from the mid) | 292 | 9.14 XLM |
+| No spread at all on the market leg (`--hedge-bps 0`) | 294 | 9.23 XLM |
+| Every market leg 0.1% better than the mid (`--hedge-bps -10`) | 307 | 9.46 XLM |
+| A vault twice as deep (`--depth 2`) | 402 | 15.26 XLM |
+
+Even a market that beat the mid by 0.1% on every leg would add only 3.5%, so
+neither a second market nor an aggregator changes much. The vault's depth
+decides what the bot earns. The prices are Horizon's, fetched on Dec 22 at
+23:50 UTC with `--fetch 2026-11-16 2026-12-23`, and the vault starts from its
+reserves of Nov 11, 2026.
+
 ## Data
 
 - **SDEX mid, every minute** (the main series): 438,088 readings of the best
@@ -89,8 +110,7 @@ Other measurements the settings rest on, from the same recordings:
   over the same five months, the SDEX mid was within 0.03% at the median,
   0.14% for 99% of the minutes and 0.40% for 99.9%; it was more than 1% away
   in 21 minutes out of 219,000, all of them in the fastest moves. So the
-  bot prices and buys back on the SDEX alone, with no exchange leg and no
-  oracle.
+  bot prices and buys back on Stellar, with no exchange leg and no oracle.
 - **What the SDEX leg costs.** On Nov 11, 2026, selling 10 to 150 XLM on the
   SDEX got 1.6 to 6.2 basis points under the order book's mid and buying
   paid 7.4 to 8.5 over: 8 basis points each way in the replay.

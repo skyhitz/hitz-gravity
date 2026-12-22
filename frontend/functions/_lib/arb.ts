@@ -231,11 +231,12 @@ const CLASSIC_BID = 10_000n;
  * A leg of a trade bids more when the trade is worth more: the market leg up to a quarter of what the
  * trade should earn, the vault leg up to half of what is left once the market leg has landed, and
  * never over half an XLM. From Nov 16 to Dec 22, 2026 six market legs bid 0.001 XLM in a surge and
- * never landed; in five of them a quarter of the trade beats the going rate of every ledger the leg
- * was valid for. Four vault legs met contract calls paying 0.05 XLM and more, over half of what those
- * trades earned: there the second try is the remedy, and it landed three times. The vault leg's least
- * bid is the one cost a round trip isn't sure to earn back: at worst, one that landed at its bare
- * minimum in a surge ends 0.01 XLM down.
+ * never landed. A quarter of the two worth most (0.14 and 0.68 XLM) beats the going rate of every
+ * ledger they were valid for; two others met rates of up to 0.12 XLM, more than they were worth, and
+ * two were no trade at all at the SDEX's real price. Four vault legs met contract calls paying 0.05
+ * XLM and more, over half of what those trades earned: there the second try is the remedy, and it
+ * landed three times. The vault leg's least bid is the one cost a round trip isn't sure to earn back:
+ * at worst, one that landed at its bare minimum in a surge ends 0.01 XLM down.
  */
 const MARKET_BID_SHARE = 0.25;
 const VAULT_BID_SHARE = 0.5;
