@@ -2,6 +2,16 @@
 
 The repo map is `README.md`. The frontend has its own notes in `frontend/AGENTS.md`.
 
+## Ask first
+
+Ask Alejo first, every time, before:
+
+- sending any transaction on mainnet (uploads, upgrades, admin calls and trades included);
+- pushing a release tag (`v*`, `sovereign-vault-v*`) or starting a release workflow by hand;
+- deploying outside a merge, D1 migrations included.
+
+Alejo merging a pull request is the approval for everything that merge deploys and migrates.
+
 ## How much to check
 
 - While you work, run the tests for what you changed, once. Run the full checks below once, at the
@@ -12,7 +22,7 @@ The repo map is `README.md`. The frontend has its own notes in `frontend/AGENTS.
   reproduce.
 - Do what was asked. List other work worth doing at the end of your reply and leave it alone.
 - Think independently when another agent or a review bot objects: check the point yourself, then
-  decide.
+  decide. The ask-first list still holds.
 - Where a skill says otherwise (a full test run before every claim, a menu of ways to finish a
   branch), this file wins.
 
