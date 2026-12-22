@@ -63,6 +63,13 @@ function txResult(feeCharged, body) {
   return new xdr.TransactionResult({ feeCharged: new xdr.Int64(feeCharged.toString()), result: body, ext: new xdr.TransactionResultExt(0) }).toXDR("base64");
 }
 
+/** The result of a transaction someone else wrapped in theirs: theirs, with ours inside. */
+function wrappedResult(feeCharged, innerHash, status, opResults) {
+  const [outer, inner] = status === "SUCCESS" ? ["txFeeBumpInnerSuccess", "txSuccess"] : ["txFeeBumpInnerFailed", "txFailed"];
+  const result = new xdr.InnerTransactionResult({ feeCharged: new xdr.Int64(0), result: xdr.InnerTransactionResultResult[inner](opResults), ext: new xdr.InnerTransactionResultExt(0) });
+  return txResult(feeCharged, xdr.TransactionResultResult[outer](new xdr.InnerTransactionResultPair({ transactionHash: Buffer.from(innerHash, "hex"), result })));
+}
+
 function sorobanMeta(returnValue) {
   return new xdr.TransactionMeta(
     4,
@@ -108,6 +115,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     onSubmit: null, // (entry) => void, right after a transaction is accepted
     onApplied: null, // (entry) => void, right after a transaction is applied
     drop: null, // (entry) => boolean: accepted, then never included
+    wrapped: null, // (entry) => boolean: someone wraps it in a transaction of their own, which pays its fee
     surge: null, // (entry) => bigint: the going inclusion fee in stroops; a lower bid is never included, and whoever is pays it
     rpcDown: null, // (method) => boolean: answer that RPC call with HTTP 503
     horizonDown: null, // (path) => boolean
@@ -208,15 +216,18 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     const { tx, op } = entry;
     const source = accounts.get(tx.source);
     source.sequence += 1n;
-    const done = (status, feeCharged, resultXdr, extra = {}) => {
+    const wrapped = ledger.wrapped?.(entry) ?? false;
+    const done = (status, fee, opResults, extra = {}) => {
+      const feeCharged = wrapped ? 0n : fee;
       source.xlm -= feeCharged;
       entry.status = status;
       entry.feeCharged = feeCharged;
-      transactions.set(entry.hash, { status, resultXdr, envelopeXdr: tx.toXDR(), ledger: ledgerSeq, createdAt: Math.floor(entry.applyAt), applicationOrder: 1, feeBump: false, ...extra });
+      const resultXdr = wrapped ? wrappedResult(fee, entry.hash, status, opResults) : txResult(fee, xdr.TransactionResultResult[status === "SUCCESS" ? "txSuccess" : "txFailed"](opResults));
+      transactions.set(entry.hash, { status, resultXdr, envelopeXdr: tx.toXDR(), ledger: ledgerSeq, createdAt: Math.floor(entry.applyAt), applicationOrder: 1, feeBump: wrapped, ...extra });
     };
-    const failed = (fee, opResult) => done("FAILED", fee, txResult(fee, xdr.TransactionResultResult.txFailed([xdr.OperationResult.opInner(opResult)])));
+    const failed = (fee, opResult) => done("FAILED", fee, [xdr.OperationResult.opInner(opResult)]);
     const paid = entry.inclusionFee;
-    const succeeded = (fee, opResult, extra) => done("SUCCESS", fee, txResult(fee, xdr.TransactionResultResult.txSuccess([xdr.OperationResult.opInner(opResult)])), extra);
+    const succeeded = (fee, opResult, extra) => done("SUCCESS", fee, [xdr.OperationResult.opInner(opResult)], extra);
 
     if (op.type === "pathPaymentStrictSend") {
       const tr = (r) => xdr.OperationResultTr.pathPaymentStrictSend(r);

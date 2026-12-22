@@ -160,8 +160,9 @@ export interface ArbReport {
   /** The vault leg's first try, when it didn't land and the leg was sent again: vaultLeg is then the second try. */
   vaultFirstTry?: Leg;
   setupLeg?: Leg;
-  /** Realized profit in the sold asset, and in XLM after both legs' fees. */
+  /** Realized profit of a finished trade, in the sold asset. */
   profit?: string;
+  /** Realized, in XLM: a finished trade's profit after fees, or, below zero, what a run that finished none was charged in fees. */
   profitXlm?: number;
   error?: string;
 }
@@ -602,10 +603,21 @@ export function returnValueOf(metaXdr: string | undefined): StellarSdk.xdr.ScVal
   }
 }
 
+/**
+ * Our own transaction's result, and what we were charged for it. Anyone may wrap a signed transaction in
+ * one of theirs that pays its fee (it happened once in the bot's first 748): the result is then that
+ * one's, with ours inside, and we are charged nothing.
+ */
+function ownResult(result: StellarSdk.xdr.TransactionResult) {
+  const outer = result.result();
+  if (/^txFeeBumpInner/.test(outer.switch().name)) return { own: outer.innerResultPair().result().result(), fee: 0n };
+  return { own: outer, fee: BigInt(result.feeCharged().toString()) };
+}
+
 /** What a successful path payment delivered, from its result. */
 export function pathPaymentReceived(result: StellarSdk.xdr.TransactionResult | undefined): bigint | null {
   try {
-    const op = result!.result().results()[0].tr();
+    const op = ownResult(result!).own.results()[0].tr();
     return BigInt(op.pathPaymentStrictSendResult().success().last().amount().toString());
   } catch {
     return null;
@@ -701,10 +713,10 @@ const accountAt = (net: Net, account: AccountView, ahead: bigint) => new Stellar
 function resultCode(result: StellarSdk.xdr.TransactionResult | undefined): string {
   if (!result) return "unknown";
   try {
-    const inner = result.result();
-    const code: string = inner.switch().name;
+    const { own } = ownResult(result);
+    const code: string = own.switch().name;
     if (code !== "txFailed") return code;
-    const op = inner.results()[0];
+    const op = own.results()[0];
     return `${code} (${op.switch().name === "opInner" ? op.tr().value().switch().name : op.switch().name})`;
   } catch {
     return "unknown";
@@ -774,7 +786,7 @@ async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
     }
     if (res && res.status !== "NOT_FOUND") {
       const result = txResult(res.resultXdr);
-      const feeXlm = result ? fmt(BigInt(result.feeCharged().toString())) : undefined;
+      const feeXlm = result ? fmt(ownResult(result).fee) : undefined;
       if (res.status === "SUCCESS") return { hash, status: "SUCCESS", feeXlm, returnValue: returnValueOf(res.resultMetaXdr), result };
       return { hash, status: "FAILED", code: resultCode(result), feeXlm };
     }
@@ -785,6 +797,10 @@ async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
 
 /** The inclusion bid of a leg: `share` of what the trade earns, within the least and the most. */
 const bidFor = (earnsXlm: number, share: number, least: bigint) => minBig(MOST_BID, maxBig(least, BigInt(Math.floor(earnsXlm * share * 1e7))));
+
+/** What a run has been charged in fees so far, failed transactions' among them. */
+const feesPaid = ({ setupLeg, hedgeLeg, vaultFirstTry, vaultLeg }: ArbReport) =>
+  [setupLeg, hedgeLeg, vaultFirstTry, vaultLeg].reduce((sum, leg) => sum + (leg?.feeXlm ? raw(leg.feeXlm) : 0n), 0n);
 
 const legOf = ({ returnValue: _r, result: _x, ...leg }: Sent): Leg => leg;
 const outcome = (leg: Leg) => `${leg.status.toLowerCase()}${leg.code ? `: ${leg.code}` : ""}`;
@@ -1122,9 +1138,8 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
 
     // Leg 2: the vault, which must pay back at least what leg 1 spent. Its bid is a share of what is
     // left to earn, now that leg 1's price and fee are known.
-    const feesPaid = () => [report.hedgeLeg, report.vaultFirstTry].reduce((sum, paid) => sum + (paid?.feeXlm ? raw(paid.feeXlm) : 0n), 0n);
     const sendVaultLeg = async ({ tx, simulatedOut, resourceFee }: VaultLeg) => {
-      const signed = tx(bidFor(earned(boughtBack, simulatedOut) - toNum(feesPaid() + resourceFee), VAULT_BID_SHARE, SOROBAN_BID));
+      const signed = tx(bidFor(earned(boughtBack, simulatedOut) - toNum(feesPaid(report) + resourceFee), VAULT_BID_SHARE, SOROBAN_BID));
       signed.sign(cfg.keypair!);
       const sent = await submit(net, signed);
       report.vaultLeg = legOf(sent);
@@ -1139,7 +1154,7 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
       // A failed try used its sequence number; one that never landed didn't.
       const again = await vaultLegFor(net, account, leg2.status === "FAILED" ? 2n : 1n, plan.sell, amountIn, hedgeIn);
       if (again) {
-        report.vaultFirstTry = report.vaultLeg;
+        [report.vaultFirstTry, report.vaultLeg] = [report.vaultLeg, undefined];
         vaultLeg = again;
         leg2 = await sendVaultLeg(again);
       }
@@ -1157,7 +1172,7 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     report.vaultLeg = { ...legOf(leg2), received: fmt(paid) };
     report.action = "trade";
     report.profit = fmt(boughtBack - amountIn);
-    report.profitXlm = Number((earned(boughtBack, paid) - toNum(feesPaid() + raw(leg2.feeXlm ?? "0"))).toFixed(7));
+    report.profitXlm = Number((earned(boughtBack, paid) - toNum(feesPaid(report))).toFixed(7));
     return report;
   } catch (err) {
     // Anything unexpected after the buy-back landed still leaves the account one leg in.
@@ -1165,6 +1180,10 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     report.action = oneLegIn ? "trade-incomplete" : "error";
     report.error = messageOf(err);
     return report;
+  } finally {
+    // A run that finished no trade cost what its transactions were charged.
+    const fees = feesPaid(report);
+    if (report.profitXlm === undefined && fees > 0n) report.profitXlm = -toNum(fees);
   }
 }
 

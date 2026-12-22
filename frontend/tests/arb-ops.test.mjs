@@ -206,7 +206,7 @@ test("every buy-back that misses is logged, with its transaction", async () => {
   assert.deepEqual(rows.map((r) => r.action), ["missed", "missed"]);
   assert.deepEqual(rows.map((r) => r.hedge_tx), w.ledger.submitted.map((e) => e.hash));
   assert.deepEqual(rows.map((r) => r.vault_tx), [null, null]);
-  assert.deepEqual(rows.map((r) => r.profit_xlm), [null, null]);
+  assert.deepEqual(rows.map((r) => r.profit_xlm), [-0.00001, -0.00001], "each cost its fee");
 });
 
 // ─── Guards ──────────────────────────────────────────────────────────────────
@@ -253,6 +253,20 @@ test("a day's realized loss beyond 2 XLM pauses the bot", async () => {
   w.logged("trade", { profit: -2.4 });
   assert.equal((await w.run()).action, "trade"); // +0.35 XLM: the day stands at -2.05
   assert.match(await w.deps.kv.get("arb:paused"), /-2\.05/);
+  assert.equal(w.mails.length, 1);
+});
+
+test("what failed legs cost counts toward the day's loss", async () => {
+  const w = setup();
+  w.logged("missed", { profit: -1.6 });
+  w.logged("trade-incomplete", { profit: -0.38 });
+  w.logged("missed", { profit: -5, secondsAgo: 25 * 3600 });
+  w.logged("missed", { profit: -5, mode: "dry-run" });
+  // One more that fails in a surge, charged 0.05 XLM: the day stands at -2.03.
+  w.ledger.surge = () => 500_000n;
+  w.ledger.onSubmit = () => (w.ledger.sdex = { bid: 0.1548, ask: 0.155 });
+  assert.equal((await w.run()).action, "missed");
+  assert.match(await w.deps.kv.get("arb:paused"), /-2\.03/);
   assert.equal(w.mails.length, 1);
 });
 
@@ -340,18 +354,19 @@ test("the status shows the account, the mode, the last run, totals and recent ac
   assert.equal(JSON.stringify(status).includes(w.keypair.secret()), false);
 });
 
-test("totals count finished live trades only, each in its window", async () => {
+test("totals count the finished live trades, and all that live runs earned and cost, each in its window", async () => {
   const w = setup({ sdex: IN_LINE });
   w.logged("trade", { secondsAgo: 3600, profit: 0.5 });
   w.logged("trade", { secondsAgo: 3 * 86_400, profit: 0.25 });
   w.logged("trade", { secondsAgo: 30 * 86_400, profit: 1 });
   w.logged("trade", { secondsAgo: 60, mode: "dry-run", profit: 9 });
   w.logged("would-trade", { secondsAgo: 60, mode: "dry-run", profit: 9 });
-  w.logged("trade-incomplete", { secondsAgo: 60 });
-  w.logged("missed", { secondsAgo: 60 });
+  w.logged("trade-incomplete", { secondsAgo: 60, profit: -0.002 });
+  w.logged("missed", { secondsAgo: 2 * 86_400, profit: -0.05 });
+  w.logged("missed", { secondsAgo: 60 }); // never landed: nothing charged
   const status = await botStatus(w.deps, w.vars());
-  assert.deepEqual(status.totals, { "24h": { trades: 1, profit_xlm: 0.5 }, "7d": { trades: 2, profit_xlm: 0.75 }, all: { trades: 3, profit_xlm: 1.75 } });
-  assert.equal(status.recent.length, 7);
+  assert.deepEqual(status.totals, { "24h": { trades: 1, profit_xlm: 0.498 }, "7d": { trades: 2, profit_xlm: 0.698 }, all: { trades: 3, profit_xlm: 1.698 } });
+  assert.equal(status.recent.length, 8);
   assert.equal(status.last_run, null);
 });
 

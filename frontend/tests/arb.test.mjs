@@ -304,7 +304,7 @@ test("when the SDEX moves away before the buy-back lands, the vault is never tou
   assert.equal(after.xlm, before.xlm - 100n, "only the failed transaction's fee is gone");
   assert.equal(report.hedgeLeg.status, "FAILED");
   assert.match(report.hedgeLeg.code, /UnderDestmin/);
-  assert.equal(report.profitXlm, undefined);
+  assert.equal(report.profitXlm, -0.00001, "which the run counts as its loss");
 });
 
 test("when someone else trades the vault first, the round trip stops after the buy-back and says so", async () => {
@@ -319,7 +319,7 @@ test("when someone else trades the vault first, the round trip stops after the b
   assert.equal(report.hedgeLeg.status, "SUCCESS");
   assert.equal(report.vaultLeg.status, "FAILED");
   assert.match(report.reason, /vault/);
-  assert.equal(report.profitXlm, undefined);
+  assert.equal(report.profitXlm, -xlm(100n + 21_652n), "both legs' fees");
   // What is left is a plain conversion at the SDEX price: USDC out, XLM in.
   const after = ledger.account(address);
   const [hedge] = ledger.submitted;
@@ -335,6 +335,7 @@ test("a buy-back that never lands is followed until it no longer can, and the va
   const report = await run();
   assert.equal(report.action, "missed");
   assert.equal(report.hedgeLeg.status, "EXPIRED");
+  assert.equal(report.profitXlm, undefined, "nothing was charged");
   assert.deepEqual(sent(ledger), ["pathPaymentStrictSend"]);
   assert.deepEqual(ledger.account(address), before);
   const waited = ledger.time - started;
@@ -864,8 +865,9 @@ test("a vault leg that fails on chain is sent again with the next sequence numbe
   assert.equal(report.vaultFirstTry.status, "FAILED");
   assert.match(report.vaultFirstTry.code, /ResourceLimitExceeded/);
   const after = ledger.account(address);
-  // The failed try was charged 0.0021652 XLM, and the reported profit counts it.
+  // The failed try was charged 0.0021652 XLM: the reported profit counts it, and so did the second try's bid.
   assert.ok(Math.abs(report.profitXlm - gainOf(before, after)) < 1e-6, `reported ${report.profitXlm}, gained ${gainOf(before, after)}`);
+  assert.ok(Math.abs(Number(ledger.submitted[2].bid) - 0.5 * report.profitXlm * 1e7) < 200, `bid ${ledger.submitted[2].bid}`);
 });
 
 test("a vault leg is sent again at most once", async () => {
@@ -876,6 +878,17 @@ test("a vault leg is sent again at most once", async () => {
   assert.deepEqual(ledger.submitted.map((e) => e.type), ["pathPaymentStrictSend", "swap", "swap"]);
   assert.equal(report.vaultFirstTry.status, "EXPIRED");
   assert.equal(report.vaultLeg.status, "EXPIRED");
+});
+
+test("a vault leg that fails twice costs the fees of all three transactions", async () => {
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.extraInstructions = (entry) => (entry.type === "swap" ? 5_000_000 : 0);
+  const report = await run();
+  assert.equal(report.action, "trade-incomplete");
+  assert.deepEqual(ledger.submitted.map((e) => e.status), ["SUCCESS", "FAILED", "FAILED"]);
+  assert.equal(report.profitXlm, -xlm(100n + 2n * 21_652n));
+  assert.equal(ledger.account(address).xlm - before.xlm, ledger.submitted[0].received - 100n - 2n * 21_652n);
 });
 
 test("a vault leg whose outcome is unknown is never sent again", async () => {
@@ -1052,4 +1065,33 @@ test("real SDEX path payments report what they delivered, both ways", () => {
   assert.equal(pathPaymentReceived(result(MAINNET.usdcToXlm.resultXdr)), 563_571n);
   assert.equal(pathPaymentReceived(result(MAINNET.vaultSwap.resultXdr)), null);
   assert.equal(pathPaymentReceived(undefined), null);
+});
+
+test("a leg that someone else wrapped in a transaction of their own still reads as ours, and costs us nothing", async () => {
+  // Anyone may pay for a signed transaction to go in. It happened to this leg on Dec 14, 2026; the bot
+  // couldn't read the result and counted its minimum, 0.022 XLM less than what it had received.
+  assert.equal(MAINNET.feeBumped.received, "7.4173622");
+  assert.equal(pathPaymentReceived(result(MAINNET.feeBumped.resultXdr)), 74_173_622n);
+
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.wrapped = () => true;
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.equal(units(report.hedgeLeg.received), ledger.submitted[0].received);
+  assert.deepEqual([report.hedgeLeg.feeXlm, report.vaultLeg.feeXlm], ["0", "0"]);
+  const gained = gainOf(before, ledger.account(address));
+  assert.ok(Math.abs(report.profitXlm - gained) < 1e-6, `reported ${report.profitXlm}, gained ${gained}`);
+});
+
+test("...and says why when it fails", async () => {
+  const { ledger, address, run } = world();
+  const before = ledger.account(address);
+  ledger.wrapped = () => true;
+  ledger.onSubmit = () => (ledger.sdex = { bid: 0.1548, ask: 0.155 });
+  const report = await run();
+  assert.equal(report.action, "missed");
+  assert.equal(report.hedgeLeg.code, "txFailed (pathPaymentStrictSendUnderDestmin)");
+  assert.equal(report.profitXlm, undefined, "nothing was charged");
+  assert.deepEqual({ ...ledger.account(address), sequence: null }, { ...before, sequence: null });
 });

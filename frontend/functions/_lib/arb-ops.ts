@@ -9,8 +9,8 @@
 //
 // Every action lands in D1 (`arb_runs`), the last run in KV (`arb:last`). The
 // guards stop bad luck from compounding: a 24-hour pause after three round
-// trips in a day stopped halfway, a realized loss, or an hour of failing
-// runs; and a message to the operator (once a day per kind) for those, for
+// trips in a day stopped halfway, a realized loss (what failed legs cost
+// included), or an hour of failing runs; and a message to the operator (once a day per kind) for those, for
 // low funds and for a key that isn't the account's.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
@@ -55,7 +55,7 @@ const PAUSE_KEY = "arb:paused";
 const ERRORS_KEY = "arb:errors";
 const DAY_S = 86_400;
 
-/** Pause when the last 24 hours of finished trades lost more than this, in XLM. */
+/** Pause when the last 24 hours lost more than this, in XLM: trades, and the fees of legs that led to none. */
 const LOSS_LIMIT_XLM = -2;
 /** ...or this many round trips stopped after their first leg in 24 hours. */
 const INCOMPLETE_LIMIT = 3;
@@ -160,7 +160,7 @@ async function record(deps: BotDeps, report: ArbReport): Promise<void> {
     previous?.action === report.action &&
     (previous.error ?? previous.reason) === (report.error ?? report.reason);
   if (repeated) return;
-  // A profit is logged when it happened, or as the plan of a dry run: never for a leg that failed.
+  // What the run earned or cost, or what a dry run planned to earn; empty when nothing was charged.
   const profit = report.profitXlm ?? (report.action === "would-trade" ? report.plan?.profitXlm : undefined);
   await deps.db
     .prepare(
@@ -201,13 +201,12 @@ async function guard(deps: BotDeps, vars: BotVars, report: ArbReport): Promise<v
   }
   if (report.mode !== "live") return;
 
-  // Losses and round trips stopped halfway over the last 24 hours.
-  if (report.action === "trade" || report.action === "trade-incomplete") {
+  // Losses and round trips stopped halfway over the last 24 hours, after every run that sent something.
+  if (report.hedgeLeg) {
     const since = new Date(nowMs(deps) - DAY_S * 1000).toISOString();
     const row = await deps.db
       .prepare(
-        `SELECT COALESCE(SUM(CASE WHEN action = 'trade' THEN profit_xlm END), 0) AS pnl,
-                COALESCE(SUM(CASE WHEN action = 'trade-incomplete' THEN 1 ELSE 0 END), 0) AS incomplete
+        `SELECT COALESCE(SUM(profit_xlm), 0) AS pnl, COALESCE(SUM(action = 'trade-incomplete'), 0) AS incomplete
          FROM arb_runs WHERE mode = 'live' AND at >= ?1`
       )
       .bind(since)
@@ -283,8 +282,8 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     ...windows.map(([, seconds]) =>
       deps.db
         .prepare(
-          `SELECT COUNT(*) AS trades, COALESCE(SUM(profit_xlm), 0) AS profit_xlm
-           FROM arb_runs WHERE mode = 'live' AND action = 'trade' AND at >= ?1`
+          `SELECT COALESCE(SUM(action = 'trade'), 0) AS trades, COALESCE(SUM(profit_xlm), 0) AS profit_xlm
+           FROM arb_runs WHERE mode = 'live' AND at >= ?1`
         )
         .bind(seconds === null ? "" : new Date(now - seconds * 1000).toISOString())
         .first<{ trades: number; profit_xlm: number }>()

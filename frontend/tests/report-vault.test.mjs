@@ -181,6 +181,9 @@ test("the bot's month: completed round trips, the rest by kind, profit and gaps"
     { id: 4, at: "2026-11-12T17:07:38.494Z", action: "trade", sell: "XLM", amount_in: "25.7379483", vault_out: "3.8978517", profit_xlm: 1.2773079, gap_pct: 10.627 },
     { id: 9, at: "2026-11-12T22:32:37.921Z", action: "trade-incomplete", sell: "XLM", amount_in: "4.1" },
     LAST_TRADE,
+    // Two buy-backs that failed, and what they were charged: too little to show, and in a surge.
+    { id: 20, at: "2026-11-20T10:02:00.000Z", action: "missed", sell: "XLM", amount_in: "5", profit_xlm: -0.00001 },
+    { id: 21, at: "2026-11-21T10:02:00.000Z", action: "missed", sell: "XLM", amount_in: "5", profit_xlm: -0.03 },
     { id: 40, at: "2026-12-01T00:02:00.000Z", action: "trade", sell: "USDC", amount_in: "1", profit_xlm: 0.03, gap_pct: -3 },
   ];
   const nov = summarizeBot(runs, "2026-11-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z");
@@ -191,9 +194,11 @@ test("the bot's month: completed round trips, the rest by kind, profit and gaps"
   assert.equal(nov.errors, 1);
   assert.equal(nov.setups, 1);
   assert.deepEqual(nov.sold, { XLM: { trips: 2, amount: toStroops("29.3943851") } });
-  assert.ok(Math.abs(nov.profitXlm - 1.2983464) < 1e-9);
+  assert.equal(nov.missed, 2);
+  assert.ok(Math.abs(nov.profitXlm - 1.2683364) < 1e-9, "less what the failed legs cost");
   assert.equal(nov.maxGapPct, 10.627);
-  assert.deepEqual(nov.perDay.map(([d, v]) => [d, v.trips]), [["2026-11-12", 1], ["2026-11-13", 1]]);
+  assert.deepEqual(nov.perDay.map(([d, v]) => [d, v.trips]), [["2026-11-12", 1], ["2026-11-13", 1], ["2026-11-21", 0]]);
+  assert.equal(nov.perDay[2][1].profit, -0.03);
   // December starts with its own trade; the gap counts by size.
   const dec = summarizeBot(runs, "2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z");
   assert.equal(dec.trades, 1);

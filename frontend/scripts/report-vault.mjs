@@ -228,12 +228,13 @@ export function summarizeBot(runs, startISO, endISO) {
     sold[k].trips++;
     sold[k].amount += toStroops(t.amount_in);
   }
+  // What trades earned, less what the runs that finished none were charged in fees.
   const perDay = new Map();
-  for (const t of trades) {
-    const d = t.at.slice(0, 10);
+  for (const r of rows) {
+    const d = r.at.slice(0, 10);
     const day = perDay.get(d) ?? { trips: 0, profit: 0 };
-    day.trips++;
-    day.profit += Number(t.profit_xlm ?? 0);
+    if (r.action === "trade") day.trips++;
+    day.profit += Number(r.profit_xlm ?? 0);
     perDay.set(d, day);
   }
   const gaps = trades.map((t) => Math.abs(Number(t.gap_pct))).filter((g) => Number.isFinite(g));
@@ -246,10 +247,11 @@ export function summarizeBot(runs, startISO, endISO) {
     setups: count("setup"),
     errors: count("error"),
     sold,
-    profitXlm: trades.reduce((s, t) => s + Number(t.profit_xlm ?? 0), 0),
+    profitXlm: rows.reduce((s, r) => s + Number(r.profit_xlm ?? 0), 0),
     medianGapPct: median(gaps),
     maxGapPct: gaps.length ? Math.max(...gaps) : null,
-    perDay: [...perDay.entries()].sort(),
+    // Days without a trade only when a cost shows at four decimals.
+    perDay: [...perDay.entries()].filter(([, day]) => day.trips || Math.abs(day.profit) >= 0.00005).sort(),
   };
 }
 
