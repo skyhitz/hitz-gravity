@@ -3,7 +3,7 @@
 // Everything a plan limits is decided here, in one pure function: datasets, the free plan's delay, how
 // far back each plan reaches, the finest bins, the smallest transfer listed, page sizes.
 //
-// Pure and erasable TypeScript, run in Node by tests/terminal-gate.test.mjs.
+// Pure and erasable TypeScript, run in Node by tests/terminal-plans.test.mjs.
 
 import { cheapestWith, RESISTANCE_MODELS, RESOLUTION_MS, type Dataset, type Plan, type PlanId, type Resolution } from "./plans.ts";
 
@@ -149,7 +149,11 @@ export function gate(plan: Plan, dataset: string, params: Record<string, string 
     const toDay = toT === null ? undefined : isoDay(toT);
     meta.from = fromDay;
     if (toDay) meta.to = toDay;
-    return done(toDay ? { fromDay, toDay } : { fromDay });
+    const args: Record<string, unknown> = toDay ? { fromDay, toDay } : { fromDay };
+    // The DeFi map puts assets under this many dollars in one "other" row (the data worker picks it when none is given).
+    const minUsd = Number(params.min_usd);
+    if (ds === "defi" && params.min_usd && Number.isFinite(minUsd) && minUsd >= 0) args.minUsd = minUsd;
+    return done(args);
   }
 
   const fromT = parseTime(params.from);
@@ -185,8 +189,8 @@ export function gate(plan: Plan, dataset: string, params: Record<string, string 
     return done({ fromMs, toMs, minXlm, limit });
   }
   if (ds === "liquidation_feed" || ds === "alerts") return done({ fromMs, toMs, limit });
-  // Who filled each auction is the Institutional plan's.
-  if (ds === "auctions") return done({ fromMs, toMs, limit, fillers: plan.id === "institutional" });
+  // Who filled each auction is the Institutional plan's; what was liquidated before the last week is the paid plans'.
+  if (ds === "auctions") return done({ fromMs, toMs, limit, fillers: plan.id === "institutional", totals: plan.id === "free" ? "week" : "all" });
   meta.resolution = resolution;
   return done({ fromMs, toMs, resolution });
 }

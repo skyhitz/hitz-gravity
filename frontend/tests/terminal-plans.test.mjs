@@ -162,6 +162,16 @@ test("lending datasets: who filled an auction shows on Institutional only", () =
   assert.equal(gate(PLANS.institutional, "auctions", {}, T0).args.fillers, true);
 });
 
+test("lending datasets: the DeFi map takes the smallest asset to list on its own, and otherwise leaves it to the worker", () => {
+  assert.equal(gate(PLANS.trader, "defi", { min_usd: "0" }, T0).args.minUsd, 0);
+  assert.equal(gate(PLANS.free, "defi", { min_usd: "250000" }, T0).args.minUsd, 250_000);
+  for (const min_usd of [undefined, "", "abc", "-5"]) assert.ok(!("minUsd" in gate(PLANS.trader, "defi", { min_usd }, T0).args), String(min_usd));
+});
+
+test("lending datasets: liquidation totals reach a week on Free, and since 2024 on paid plans", () => {
+  assert.deepEqual(["free", "trader", "pro", "institutional"].map((p) => gate(PLANS[p], "auctions", {}, T0).args.totals), ["week", "all", "all", "all"]);
+});
+
 test("lending datasets: the plans say what they add", () => {
   const shown = Object.fromEntries(publicPlans().map((p) => [p.id, p]));
   assert.ok(shown.free.datasets.includes("defi") && shown.free.datasets.includes("auctions"));
