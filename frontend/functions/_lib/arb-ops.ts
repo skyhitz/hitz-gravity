@@ -14,7 +14,7 @@
 // low funds and for a key that isn't the account's.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DEFAULTS, runOnce, type ArbReport, type Io } from "./arb.ts";
+import { DEFAULTS, runOnce, type AquariusConfig, type ArbReport, type Io, type Venue } from "./arb.ts";
 
 export interface BotVars {
   /** "off" | "dry-run" | "live" (anything else runs dry). */
@@ -31,6 +31,9 @@ export interface BotVars {
   vault: string;
   hitz: string;
   usdcIssuer: string;
+  /** Aquarius's route finder and its router contract. Without both, the bot trades on the SDEX alone. */
+  aquariusApi?: string;
+  aquariusRouter?: string;
   /** Optional overrides of the bot's defaults (numbers as strings). */
   minProfitXlm?: string;
   maxTradeXlm?: string;
@@ -82,6 +85,12 @@ function settingsOf(vars: BotVars) {
   };
 }
 
+function aquariusOf(vars: BotVars): AquariusConfig | undefined {
+  const api = (vars.aquariusApi ?? "").trim().replace(/\/$/, "");
+  const router = (vars.aquariusRouter ?? "").trim();
+  return api && StellarSdk.StrKey.isValidContract(router) ? { api, router } : undefined;
+}
+
 const modeOf = (vars: BotVars) => (vars.mode ?? "off").trim().toLowerCase();
 
 /** The key live mode signs with: the account's own, or none and the reason why. The key itself is never reported. */
@@ -117,6 +126,7 @@ export async function runBot(deps: BotDeps, vars: BotVars): Promise<Record<strin
     vault: vars.vault,
     hitz: vars.hitz,
     usdcIssuer: vars.usdcIssuer,
+    aquarius: aquariusOf(vars),
     address,
     keypair,
     live: keypair !== undefined,
@@ -130,6 +140,7 @@ export async function runBot(deps: BotDeps, vars: BotVars): Promise<Record<strin
   return {
     action: report.action,
     mode: report.mode,
+    venue: report.venue,
     gapPct: report.gapPct,
     reason: report.reason,
     error: report.error,
@@ -246,7 +257,11 @@ interface Row {
   gap_pct: number | null;
   vault_tx: string | null;
   hedge_tx: string | null;
+  venue: Venue | null;
 }
+
+/** Actions with a market leg. Before Dec 2026 they didn't say where: there was only the SDEX. */
+const MARKET_ACTIONS = new Set(["trade", "trade-incomplete", "missed", "rebalance", "would-trade"]);
 
 export async function botStatus(deps: BotDeps, vars: BotVars) {
   const address = botAddress(vars.address);
@@ -260,7 +275,8 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     deps.kv.get(PAUSE_KEY),
     deps.db
       .prepare(
-        `SELECT at, mode, action, sell, amount_in, vault_out, hedge_out, profit_xlm, gap_pct, vault_tx, hedge_tx
+        `SELECT at, mode, action, sell, amount_in, vault_out, hedge_out, profit_xlm, gap_pct, vault_tx, hedge_tx,
+                json_extract(report, '$.venue') AS venue
          FROM arb_runs ORDER BY id DESC LIMIT 20`
       )
       .all<Row>(),
@@ -282,9 +298,10 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     mode,
     paused: paused ?? null,
     strategy:
-      "Trades the HITZ Sovereign Vault's XLM/USDC rate back to the Stellar DEX: when the vault pays more for XLM than the DEX, " +
-      "it buys XLM on the DEX and sells it into the vault for the USDC it spent (and the mirror image). The DEX leg goes first and " +
-      "must return more than the vault leg sells; the vault leg must pay back what the DEX leg spent. Own funds, the same fees as everyone.",
+      "Trades the HITZ Sovereign Vault's XLM/USDC rate back to the market's: when the vault pays more for XLM than it costs on the " +
+      "Stellar DEX or on Aquarius, it buys XLM on the one that sells it for less after fees and sells it into the vault for the USDC " +
+      "it spent (and the mirror image). The market leg goes first and must return more than the vault leg sells; the vault leg must " +
+      "pay back what the market leg spent. Own funds, the same fees as everyone.",
     source: "https://github.com/skyhitz/hitz-gravity/blob/main/frontend/functions/_lib/arb.ts",
     docs: "https://docs.skyhitz.io/vault/arbitrage-bot",
     settings: { min_profit_xlm: settings.minProfitXlm, min_profit_bps: settings.minProfitBps, max_trade_xlm: settings.maxTradeXlm },
@@ -297,6 +314,7 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
           gap_pct: last.gapPct ?? null,
           vault_rate: last.vaultRate ?? null,
           sdex: last.market ?? null,
+          aquarius: last.aquarius ?? null,
           balances: last.balances ?? null,
         }
       : null,
@@ -305,6 +323,7 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     ),
     recent: (recent.results ?? []).map((r) => ({
       ...r,
+      venue: r.venue ?? (MARKET_ACTIONS.has(r.action) ? "sdex" : null),
       vault_tx: tx(r.vault_tx),
       hedge_tx: tx(r.hedge_tx),
     })),

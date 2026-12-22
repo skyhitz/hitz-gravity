@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run the vault ↔ SDEX arbitrage bot yourself: the same code Skyhitz runs in
+// Run the vault's arbitrage bot yourself: the same code Skyhitz runs in
 // its Worker cron (functions/_lib/arb.ts). Strategy: ../ARB_BOT.md.
 //
 // From frontend/ (after `pnpm install`), with Node 22.6 or later:
@@ -20,9 +20,9 @@
 // separated by commas: the next is asked when one doesn't answer), HORIZON_URL.
 //
 // The account needs XLM. A live run adds the USDC trustline if it is missing
-// and converts half the XLM to USDC on the SDEX, since a round trip uses
-// both: it buys back on the SDEX the asset the vault overpays for, then
-// sells it into the vault.
+// and converts half the XLM to USDC on the market, since a round trip uses
+// both: it buys back on the SDEX or Aquarius the asset the vault overpays
+// for, then sells it into the vault.
 
 import { Keypair } from "@stellar/stellar-sdk";
 import { DEFAULTS, runOnce } from "../functions/_lib/arb.ts";
@@ -38,6 +38,7 @@ const MAINNET = {
   vault: "CDEISYZM526FZJ4PDWNVKD7UHXFO4ATT46K47YTUQAOLWZQV64ANNBWU",
   hitz: "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU",
   usdcIssuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+  aquarius: { api: "https://amm-api.aqua.network/api/external/v1", router: "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK" },
 };
 
 function option(name) {

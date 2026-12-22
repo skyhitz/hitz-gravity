@@ -42,6 +42,12 @@ export interface Io {
   now: () => number;
 }
 
+/** Aquarius, the largest pools on Soroban: its route finder and its router contract. */
+export interface AquariusConfig {
+  api: string;
+  router: string;
+}
+
 export interface ArbConfig {
   rpcUrl: string;
   /** More Soroban RPC servers, asked in this order when the first doesn't answer. */
@@ -53,6 +59,8 @@ export interface ArbConfig {
   /** HITZ contract (the vault's shared asset). */
   hitz: string;
   usdcIssuer: string;
+  /** The second market a buy-back may go to; without it, the SDEX alone. */
+  aquarius?: AquariusConfig;
   /** The bot's account. */
   address: string;
   /** Signs in live mode; absent for a dry run. */
@@ -87,6 +95,8 @@ export const DEFAULTS = {
 };
 
 export type Side = "XLM" | "USDC";
+/** Where the market leg trades. */
+export type Venue = "sdex" | "aquarius";
 
 export interface Leg {
   hash: string;
@@ -114,6 +124,8 @@ export interface ArbReport {
   balances?: { xlm: string; usdc: string | null };
   /** SDEX: USDC per XLM when selling XLM (bid) and when buying it (ask). */
   market?: { bid: number; ask: number };
+  /** Aquarius's prices at the same sizes, and why it was left out when it was. Absent when the bot isn't set to use it. */
+  aquarius?: { bid?: number; ask?: number; note?: string };
   /** The vault's own XLM price in USDC. */
   vaultRate?: number;
   /** vaultRate against the SDEX mid, in percent. */
@@ -125,11 +137,13 @@ export interface ArbReport {
     amountIn: string;
     /** What the vault pays for it (simulated). */
     vaultOut: string;
-    /** What the SDEX leg spends of the bought asset: also the vault leg's minimum. */
+    /** What the market leg spends of the bought asset: also the vault leg's minimum. */
     hedgeIn: string;
-    /** What the SDEX leg should return of the sold asset, and the least it may. */
+    /** What the market leg should return of the sold asset, and the least it may. */
     hedgeOut: string;
     hedgeMin: string;
+    /** What the SDEX would have returned for the same, when the leg goes to Aquarius. */
+    sdexOut?: string;
     /** hedgeOut less amountIn, in the sold asset. */
     profit: string;
     /** In XLM, after fees, counting what the vault pays over hedgeIn. */
@@ -137,7 +151,9 @@ export interface ArbReport {
     /** Network fees expected for both legs. */
     feeXlm: number;
   };
-  /** The SDEX leg (first), or a rebalance. */
+  /** Where the market leg trades, or a rebalance. */
+  venue?: Venue;
+  /** The market leg (first), or a rebalance. */
   hedgeLeg?: Leg;
   /** The vault leg (second). */
   vaultLeg?: Leg;
@@ -192,8 +208,15 @@ const VAULT_TOLERANCE_BPS = 2n;
 const HEDGE_SLIPPAGE_BPS = 30n;
 /** Network fees assumed before the simulation gives the real ones, in XLM (a vault swap costs about 0.002). */
 const FEE_ESTIMATE_XLM = 0.0025;
-/** Inclusion fees the network usually charges, in stroops: 200 for the vault leg, 100 for the SDEX leg. */
-const USUAL_INCLUSION = 300n;
+/** Inclusion fees the network usually charges, in stroops: for a contract call, and for a payment. */
+const USUAL_SOROBAN = 200n;
+const USUAL_CLASSIC = 100n;
+/** What a swap on Aquarius costs in fees, in XLM, until its simulation gives the real figure (0.003 for one pool, 0.007 for four). */
+const AQUARIUS_FEE_XLM = 0.003;
+/** Aquarius is an extra market: its route finder gets this long to answer, once, in milliseconds. */
+const AQUARIUS_WITHIN_MS = 3_000;
+/** Instructions asked for on top of what an Aquarius swap's simulation counts (6 to 20 million): 0.00007 XLM of room for its prices to move. */
+const AQUARIUS_LEEWAY = 3_000_000;
 /** Inclusion bids, in stroops. The network charges the going rate up to these. */
 const SOROBAN_BID = "100000";
 const CLASSIC_BID = "10000";
@@ -470,10 +493,10 @@ interface Answer<T> {
   body: T | null;
 }
 
-/** One request to one server, given up after ANSWER_WITHIN_MS. */
-async function askOne<T>(net: Net, url: string, init: RequestInit): Promise<Answer<T> & { retryAfterMs: number }> {
+/** One request to one server, given up after `withinMs`. */
+async function askOne<T>(net: Net, url: string, init: RequestInit, withinMs = ANSWER_WITHIN_MS): Promise<Answer<T> & { retryAfterMs: number }> {
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(new Error(`no answer from ${new URL(url).host} in ${ANSWER_WITHIN_MS / 1000} seconds`)), ANSWER_WITHIN_MS);
+  const timer = setTimeout(() => stop.abort(new Error(`no answer from ${new URL(url).host} in ${withinMs / 1000} seconds`)), withinMs);
   try {
     const res = await net.io.fetch(url, { ...init, signal: stop.signal });
     const retryAfter = Number(res.headers.get("retry-after") ?? "") * 1000;
@@ -765,6 +788,140 @@ function sdexTx(net: Net, source: StellarSdk.Account, sell: Side, amount: bigint
     .build();
 }
 
+/** The market leg for one size, ready to be given its minimum and signed. */
+interface MarketLeg {
+  venue: Venue;
+  /** What it should return: the order book's figure on the SDEX, the simulation's on Aquarius. */
+  out: bigint;
+  /** What it costs in network fees when the network isn't busy, in stroops. */
+  fee: bigint;
+  /** The transaction: it returns at least `minOut`, or fails. */
+  tx: (minOut: bigint) => StellarSdk.Transaction;
+}
+
+/** Aquarius's own best route for `amount` of `sell`, as its route finder gives it. Throws without one. */
+async function aquariusRoute(net: Net, api: string, sell: Side, amount: bigint): Promise<{ out: bigint; chain: StellarSdk.xdr.ScVal }> {
+  const wanted = net.sac[other(sell)];
+  const { status, body } = await askOne<{ success: boolean; swap_chain_xdr: string; amount: number }>(
+    net,
+    `${api}/find-path/`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token_in_address: net.sac[sell], token_out_address: wanted, amount: amount.toString() }),
+    },
+    AQUARIUS_WITHIN_MS
+  );
+  if (!body) throw new Error(`HTTP ${status}`);
+  if (!body.success) throw new Error(`no route for ${fmt(amount)} ${sell}`);
+  const chain = StellarSdk.xdr.ScVal.fromXDR(body.swap_chain_xdr, "base64");
+  // Each hop is [the pool's tokens, the pool, the token it pays]; the minimum counts units of the last one.
+  const hops = StellarSdk.scValToNative(chain) as [string[], unknown, string][];
+  if (hops[hops.length - 1]?.[2] !== wanted) throw new Error("its route ends in another token");
+  return { out: BigInt(body.amount), chain };
+}
+
+/**
+ * Aquarius as a market, for sizing a trade: its prices at the reference sizes, less what a swap there
+ * costs in fees. Null, with a note in the report, when it gives none: the run goes on with the SDEX.
+ */
+async function readAquarius(net: Net, report: ArbReport): Promise<Market | null> {
+  const { aquarius } = net.cfg;
+  if (!aquarius) return null;
+  try {
+    const [forXlm, forUsdc] = await Promise.all([aquariusRoute(net, aquarius.api, "XLM", REF_IN.XLM), aquariusRoute(net, aquarius.api, "USDC", REF_IN.USDC)]);
+    const bid = Number(forXlm.out) / Number(REF_IN.XLM);
+    const ask = Number(REF_IN.USDC) / Number(forUsdc.out);
+    report.aquarius = { bid: Number(bid.toPrecision(7)), ask: Number(ask.toPrecision(7)) };
+    const fee = Number(fromXlm(AQUARIUS_FEE_XLM));
+    return { bid, ask, pays: (sell, amount) => BigInt(Math.floor(sell === "XLM" ? (Number(amount) - fee) * bid : Number(amount) / ask - fee)) };
+  } catch (err) {
+    report.aquarius = { note: messageOf(err) };
+    return null;
+  }
+}
+
+/**
+ * A swap through Aquarius's router: swap_chained(user, route, token_in, amount_in, min_out). Its
+ * authorization is written here, not taken from a simulation: this one call, and in it one transfer, of
+ * the amount sold, to the router. The network refuses the call if it tries to move anything else.
+ */
+export function aquariusSwap(swap: { router: string; user: string; chain: StellarSdk.xdr.ScVal; tokenIn: string; amountIn: bigint; minOut: bigint }): StellarSdk.xdr.Operation {
+  const { xdr } = StellarSdk;
+  const address = (id: string) => StellarSdk.Address.fromString(id).toScVal();
+  const call = (contract: string, functionName: string, args: StellarSdk.xdr.ScVal[]) =>
+    new xdr.InvokeContractArgs({ contractAddress: StellarSdk.Address.fromString(contract).toScAddress(), functionName, args });
+  const allow = (contractFn: StellarSdk.xdr.InvokeContractArgs, subInvocations: StellarSdk.xdr.SorobanAuthorizedInvocation[]) =>
+    new xdr.SorobanAuthorizedInvocation({ function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(contractFn), subInvocations });
+  const u128 = (v: bigint) => StellarSdk.nativeToScVal(v, { type: "u128" });
+  const chained = call(swap.router, "swap_chained", [address(swap.user), swap.chain, address(swap.tokenIn), u128(swap.amountIn), u128(swap.minOut)]);
+  const transfer = call(swap.tokenIn, "transfer", [address(swap.user), address(swap.router), StellarSdk.nativeToScVal(swap.amountIn, { type: "i128" })]);
+  const auth = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+    rootInvocation: allow(chained, [allow(transfer, [])]),
+  });
+  return StellarSdk.Operation.invokeHostFunction({ func: xdr.HostFunction.hostFunctionTypeInvokeContract(chained), auth: [auth] });
+}
+
+/** `amount` of `sell` through Aquarius: the route it finds for that size, simulated. Throws when it can't be done. */
+async function aquariusLeg(net: Net, account: AccountView, sell: Side, amount: bigint): Promise<MarketLeg> {
+  const { api, router } = net.cfg.aquarius!;
+  const { chain } = await aquariusRoute(net, api, sell, amount);
+  const build = (minOut: bigint) =>
+    new StellarSdk.TransactionBuilder(accountAt(net, account, 0n), txOptions(net, SOROBAN_BID, HEDGE_VALID_S))
+      .addOperation(aquariusSwap({ router, user: net.cfg.address, chain, tokenIn: net.sac[sell], amountIn: amount, minOut }))
+      .build();
+  const sim = await simulate(net, build(1n), AQUARIUS_LEEWAY);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(`its swap fails: ${sim.error.split("\n")[0]}`);
+  if (StellarSdk.rpc.Api.isSimulationRestore(sim) || !StellarSdk.rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new Error("its swap can't be simulated");
+  return {
+    venue: "aquarius",
+    out: BigInt(StellarSdk.scValToNative(sim.result.retval) as bigint),
+    fee: BigInt(sim.minResourceFee) + USUAL_SOROBAN,
+    tx: (minOut) => StellarSdk.rpc.assembleTransaction(build(minOut), sim).build(),
+  };
+}
+
+/** The markets a run can trade in. */
+interface Markets {
+  sdex: Market;
+  aquarius: Market | null;
+}
+
+/**
+ * The market leg that brings back the most for `amount` of `sell`, after its network fee. Aquarius is
+ * asked for a route only when its prices say it would win, and what it pays is what the simulation of
+ * that route pays. Null when the SDEX holds less than that and Aquarius can't do it either.
+ */
+async function bestLeg(net: Net, account: AccountView, { sdex, aquarius }: Markets, sell: Side, amount: bigint, report: ArbReport): Promise<MarketLeg | null> {
+  const out = sdex.pays?.(sell, amount) ?? 0n;
+  const onSdex: MarketLeg | null = out > 0n ? { venue: "sdex", out, fee: USUAL_CLASSIC, tx: (minOut) => sdexTx(net, accountAt(net, account, 0n), sell, amount, minOut) } : null;
+  if (!aquarius?.pays || (aquarius.pays(sell, amount) ?? 0n) <= out) return onSdex;
+  try {
+    const leg = await aquariusLeg(net, account, sell, amount);
+    // Its fee is paid in XLM: counted in the asset it pays.
+    const extra = leg.fee - USUAL_CLASSIC;
+    if (leg.out - (sell === "XLM" ? BigInt(Math.ceil(Number(extra) * sdex.bid)) : extra) > out) return leg;
+    report.aquarius = { ...report.aquarius, note: `its route pays ${fmt(leg.out)} ${other(sell)}, less after its fee than the SDEX's ${fmt(out)}` };
+  } catch (err) {
+    report.aquarius = { ...report.aquarius, note: messageOf(err) };
+  }
+  return onSdex;
+}
+
+/** What a market leg delivered: a payment says so in its result, a contract call in its return value. Null when that can't be read. */
+function delivered(venue: Venue, sent: Sent): bigint | null {
+  return venue === "aquarius" ? amountOf(sent.returnValue) : pathPaymentReceived(sent.result);
+}
+
+function amountOf(value: StellarSdk.xdr.ScVal | undefined): bigint | null {
+  try {
+    return value ? BigInt(StellarSdk.scValToNative(value) as bigint) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The vault leg, simulated and assembled: swap(bot, bot, in, out, amount, minOut). Null when the vault has moved under the minimum. */
 async function vaultSwapTx(
   net: Net,
@@ -813,9 +970,10 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     if (cfg.live && (!cfg.keypair || cfg.keypair.publicKey() !== cfg.address)) {
       throw new Error("live mode needs the bot account's own key");
     }
-    const [vault, account, book] = await Promise.all([readVault(net), readAccount(net), readBook(net)]);
+    const [vault, account, book, aquarius] = await Promise.all([readVault(net), readAccount(net), readBook(net), readAquarius(net, report)]);
     const market = marketOf(book);
     if (!market) throw new Error("the SDEX has no XLM/USDC offers on one side");
+    const markets: Markets = { sdex: market, aquarius };
     const xlmPool = vault.pools.find((p) => p.asset === net.sac.XLM);
     const usdcPool = vault.pools.find((p) => p.asset === net.sac.USDC);
     if (!xlmPool || !usdcPool) throw new Error("the vault doesn't list both XLM and USDC");
@@ -849,20 +1007,34 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
       return report;
     }
 
-    // Size both directions; keep the better one.
+    // The trade each market calls for, sized in both directions; the one that should earn more.
     const balances = { xlm: account.xlm, usdc: account.usdc };
-    const sizing = { pools: vault.pools, now: 0n, hitz: cfg.hitz, sac: net.sac, market, maxTradeXlm: cfg.maxTradeXlm };
-    const plan = planTrade({ ...sizing, balances });
+    const best = (at: Market | null, funds = balances) =>
+      at && planTrade({ pools: vault.pools, now: 0n, hitz: cfg.hitz, sac: net.sac, market: at, maxTradeXlm: cfg.maxTradeXlm, balances: funds });
+    const onSdex = best(market);
+    const onAquarius = best(aquarius);
+    let plan = onAquarius && onAquarius.profitXlm > (onSdex?.profitXlm ?? 0) ? onAquarius : onSdex;
     const floorOf = (p: TradePlan) => floorXlm(p, cfg);
     const underFloor = (profitXlm: number, p: TradePlan) => `the best round trip would earn ${profitXlm.toFixed(4)} XLM after fees, under the floor of ${floorOf(p).toFixed(4)}`;
     if (!plan) {
-      const ample = 1n << 62n;
-      report.reason = planTrade({ ...sizing, balances: { xlm: ample, usdc: ample } }) ? "the account can't fund a round trip at this gap" : "the vault is in line with the SDEX";
-      return await maybeRebalance(net, account, market, report);
+      const ample = { xlm: 1n << 62n, usdc: 1n << 62n };
+      report.reason = best(market, ample) ?? best(aquarius, ample) ? "the account can't fund a round trip at this gap" : "the vault is in line with the market";
+      return await maybeRebalance(net, account, markets, report);
     }
     if (plan.profitXlm - FEE_ESTIMATE_XLM < floorOf(plan)) {
       report.reason = underFloor(plan.profitXlm - FEE_ESTIMATE_XLM, plan);
-      return await maybeRebalance(net, account, market, report);
+      return await maybeRebalance(net, account, markets, report);
+    }
+
+    // Where the asset is bought back. If Aquarius doesn't hold to its price, the trade is the SDEX's own.
+    let leg = await bestLeg(net, account, markets, plan.buy, plan.hedgeIn, report);
+    if (leg?.venue !== "aquarius" && plan !== onSdex) {
+      plan = onSdex;
+      leg = plan && (await bestLeg(net, account, { sdex: market, aquarius: null }, plan.buy, plan.hedgeIn, report));
+    }
+    if (!plan || !leg) {
+      report.reason = "only Aquarius's price made a trade worth it, and its route didn't hold to it";
+      return report;
     }
 
     // The vault leg is simulated before anything is sent.
@@ -873,26 +1045,28 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     }
     const xlmPerSold = plan.sell === "XLM" ? 1 : 1 / market.ask;
     const xlmPerBought = plan.sell === "XLM" ? 1 / market.ask : 1;
-    const feeStroops = prepared.resourceFee + USUAL_INCLUSION;
+    const feeStroops = prepared.resourceFee + USUAL_SOROBAN + leg.fee;
     const feeXlm = toNum(feeStroops);
-    const profitXlm = toNum(plan.hedgeOut - plan.amountIn) * xlmPerSold + toNum(prepared.simulatedOut - plan.hedgeIn) * xlmPerBought - feeXlm;
+    const profitXlm = toNum(leg.out - plan.amountIn) * xlmPerSold + toNum(prepared.simulatedOut - plan.hedgeIn) * xlmPerBought - feeXlm;
     if (profitXlm < floorOf(plan)) {
       report.reason = underFloor(profitXlm, plan);
       return report;
     }
-    // The SDEX leg must return what the vault leg sells plus the fees, whatever the market does meanwhile.
+    // The market leg must return what the vault leg sells plus the fees, whatever the market does meanwhile.
     const feeInSold = plan.sell === "XLM" ? feeStroops : BigInt(Math.ceil(Number(feeStroops) * market.bid));
-    const hedgeMin = maxBig((plan.hedgeOut * (10_000n - HEDGE_SLIPPAGE_BPS)) / 10_000n, plan.amountIn + feeInSold);
-    const hedge = sdexTx(net, accountAt(net, account, 0n), plan.buy, plan.hedgeIn, hedgeMin);
+    const hedgeMin = maxBig((leg.out * (10_000n - HEDGE_SLIPPAGE_BPS)) / 10_000n, plan.amountIn + feeInSold);
+    const hedge = leg.tx(hedgeMin);
+    report.venue = leg.venue;
     report.plan = {
       sell: plan.sell,
       buy: plan.buy,
       amountIn: fmt(plan.amountIn),
       vaultOut: fmt(prepared.simulatedOut),
       hedgeIn: fmt(plan.hedgeIn),
-      hedgeOut: fmt(plan.hedgeOut),
+      hedgeOut: fmt(leg.out),
       hedgeMin: fmt(hedgeMin),
-      profit: fmt(plan.profit),
+      ...(leg.venue === "aquarius" && { sdexOut: fmt(market.pays?.(plan.buy, plan.hedgeIn) ?? 0n) }),
+      profit: fmt(leg.out - plan.amountIn),
       profitXlm: Number(profitXlm.toFixed(7)),
       feeXlm,
     };
@@ -903,7 +1077,7 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     hedge.sign(cfg.keypair!);
     prepared.tx.sign(cfg.keypair!);
 
-    // Leg 1: buy the asset back on the SDEX. If this doesn't go through, nothing has happened.
+    // Leg 1: buy the asset back on the market. If this doesn't go through, nothing has happened.
     const leg1 = await submit(net, hedge);
     report.hedgeLeg = legOf(leg1);
     if (leg1.status === "UNKNOWN") {
@@ -913,11 +1087,11 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     }
     if (leg1.status !== "SUCCESS") {
       report.action = "missed";
-      report.reason = `the SDEX buy-back ${outcome(leg1)}; nothing reached the vault`;
+      report.reason = `the buy-back on ${leg.venue === "aquarius" ? "Aquarius" : "the SDEX"} ${outcome(leg1)}; nothing reached the vault`;
       return report;
     }
-    // At least hedgeMin, by the network's own check, if the result can't be read.
-    const boughtBack = pathPaymentReceived(leg1.result) ?? hedgeMin;
+    // At least hedgeMin, by the network's own check or the router's, if the result can't be read.
+    const boughtBack = delivered(leg.venue, leg1) ?? hedgeMin;
     report.hedgeLeg.received = fmt(boughtBack);
 
     // Leg 2: the vault, which must pay back at least what leg 1 spent.
@@ -944,18 +1118,13 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     const firstTry = report.vaultFirstTry ? `the vault leg's first try ${outcome(report.vaultFirstTry)}` : "";
     if (leg2.status !== "SUCCESS") {
       report.action = "trade-incomplete";
-      report.reason = `${firstTry ? `${firstTry}, its second ${outcome(leg2)}` : `the vault leg ${outcome(leg2)}`}; the buy-back stands as a plain SDEX conversion and the inventory rebalances later`;
+      report.reason = `${firstTry ? `${firstTry}, its second ${outcome(leg2)}` : `the vault leg ${outcome(leg2)}`}; the buy-back stands as a plain conversion and the inventory rebalances later`;
       return report;
     }
     if (firstTry) report.reason = `${firstTry}; it went through on the second`;
     // The swap returns what it paid. If that can't be read, the simulation's figure stands: the leg
     // succeeded, so it paid at least hedgeIn either way.
-    let paid = simulatedOut;
-    try {
-      if (leg2.returnValue) paid = BigInt(StellarSdk.scValToNative(leg2.returnValue) as bigint);
-    } catch {
-      paid = simulatedOut;
-    }
+    const paid = amountOf(leg2.returnValue) ?? simulatedOut;
     report.vaultLeg.received = fmt(paid);
     const fees = (leg1.feeXlm && leg2.feeXlm ? toNum(raw(leg1.feeXlm) + raw(leg2.feeXlm)) : feeXlm) + toNum(firstTryFee);
     report.action = "trade";
@@ -972,31 +1141,34 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
 }
 
 /** With nothing to trade: if one side holds under a fifth of the inventory, convert back toward half and half. */
-async function maybeRebalance(net: Net, account: AccountView, market: Market, report: ArbReport): Promise<ArbReport> {
+async function maybeRebalance(net: Net, account: AccountView, markets: Markets, report: ArbReport): Promise<ArbReport> {
+  const market = markets.sdex;
   const move = planRebalance({ xlm: account.xlm, usdc: account.usdc ?? 0n }, market);
   if (!move) return report;
   const note = (text: string) => {
     report.reason = report.reason ? `${report.reason}; ${text}` : text;
   };
-  const out = market.pays?.(move.sell, move.amount) ?? null;
-  // The going price for this direction, at the small reference size.
+  const leg = await bestLeg(net, account, markets, move.sell, move.amount, report);
+  // The SDEX's price for this direction, at the small reference size.
   const going = move.sell === "XLM" ? market.bid : 1 / market.ask;
-  if (!out || Number(out) < Number(move.amount) * going * (1 - REBALANCE_MAX_COST)) {
-    note(`not rebalancing ${fmt(move.amount)} ${move.sell}: the SDEX ${out ? "pays more than 1% under the going price at that size" : "holds less than that"}`);
+  if (!leg || Number(leg.out) < Number(move.amount) * going * (1 - REBALANCE_MAX_COST)) {
+    note(`not rebalancing ${fmt(move.amount)} ${move.sell}: the market ${leg ? "pays more than 1% under the going price at that size" : "holds less than that"}`);
     return report;
   }
   note(`rebalancing ${fmt(move.amount)} ${move.sell} to ${move.buy}`);
+  report.venue = leg.venue;
   if (!net.cfg.live) return report;
-  const tx = sdexTx(net, accountAt(net, account, 0n), move.sell, move.amount, (out * 995n) / 1000n);
+  const least = (leg.out * 995n) / 1000n;
+  const tx = leg.tx(least);
   tx.sign(net.cfg.keypair!);
-  const leg = await submit(net, tx);
-  report.hedgeLeg = legOf(leg);
-  if (leg.status === "SUCCESS") {
+  const sent = await submit(net, tx);
+  report.hedgeLeg = legOf(sent);
+  if (sent.status === "SUCCESS") {
     report.action = "rebalance";
-    report.hedgeLeg.received = fmt(pathPaymentReceived(leg.result) ?? 0n);
+    report.hedgeLeg.received = fmt(delivered(leg.venue, sent) ?? least);
   } else {
     report.action = "error";
-    report.error = `rebalance ${outcome(leg)}`;
+    report.error = `rebalance ${outcome(sent)}`;
   }
   return report;
 }

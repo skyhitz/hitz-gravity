@@ -7,6 +7,8 @@
 //   ARB_BOT_SECRET   its key, set with `wrangler secret put ARB_BOT_SECRET`;
 //                    live mode needs it and refuses a key for another account
 //   ARB_BOT_MIN_PROFIT_XLM, ARB_BOT_MAX_TRADE_XLM   optional overrides
+//   AQUARIUS_API, AQUARIUS_ROUTER   the second market (its route finder and
+//                    router contract); without both, the SDEX alone
 //   RPC_BACKUP_URLS  more Soroban RPC servers, for when RPC_URL doesn't answer
 //
 // This file only hands the Worker's bindings to arb-ops.ts, where the run,
@@ -42,6 +44,8 @@ function varsOf(env: Env): BotVars {
     vault: VAULT_ID,
     hitz: env.HITZ_CONTRACT_ID,
     usdcIssuer: env.USDC_ISSUER,
+    aquariusApi: env.AQUARIUS_API,
+    aquariusRouter: env.AQUARIUS_ROUTER,
     minProfitXlm: env.ARB_BOT_MIN_PROFIT_XLM,
     maxTradeXlm: env.ARB_BOT_MAX_TRADE_XLM,
     statusUrl: `${env.APP_URL}/api/v1/bot`,

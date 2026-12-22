@@ -1,11 +1,13 @@
-// A simulated Stellar network for the arbitrage bot's tests: Horizon and
-// Soroban RPC behind `fetch`, backed by the vault's exact math
-// (app/lib/vaultMath.ts), an SDEX order book and account balances.
+// A simulated Stellar network for the arbitrage bot's tests: Horizon, Soroban
+// RPC and Aquarius's route finder behind `fetch`, backed by the vault's exact
+// math (app/lib/vaultMath.ts), an SDEX order book, an Aquarius router and
+// account balances.
 //
 // It applies the transactions the bot really builds, decoded from their XDR,
 // with the checks the network makes: the source's signature, the sequence
 // number, time bounds, one pending transaction per account, balances and
-// reserves, a path payment's dest_min and the vault's min_out. Answers have
+// reserves, a path payment's dest_min, the contracts' min_out and what each
+// call authorizes. Answers have
 // the shape of the real ones (Horizon's JSON, RPC's base64 XDR), so the
 // bot's own parsing runs too. Time only moves when the bot sleeps: ledgers
 // close every 5 seconds of that clock.
@@ -22,6 +24,7 @@ export const USDC_ISSUER = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4
 export const USDC = new StellarSdk.Asset("USDC", USDC_ISSUER);
 export const XLM_SAC = StellarSdk.Asset.native().contractId(PASSPHRASE);
 export const USDC_SAC = USDC.contractId(PASSPHRASE);
+export const AQUARIUS = { api: "https://aqua.test/v1", router: "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK" };
 
 /** The vault as it stood on mainnet on Nov 11, 2026: 1 XLM = 0.15957 USDC, nothing dislocated. */
 export const MAINNET_POOLS = [
@@ -34,6 +37,9 @@ const BASE_RESERVE = 5_000_000n;
 const CLASSIC_FEE = 100n;
 /** What a vault swap's simulation counts on mainnet, before the RPC's margin (Nov 16, 2026). */
 const RAW_INSTRUCTIONS = 2_576_718n;
+/** ...and what an Aquarius swap through one pool counts and asks for in fees (Dec 22, 2026). */
+const AQUA_INSTRUCTIONS = 5_995_574n;
+const AQUA_RESOURCE_FEE = 28_478n;
 const LEDGER_SECONDS = 5;
 
 export const units = (decimal) => {
@@ -47,6 +53,8 @@ export const decimal = (raw) => {
 };
 
 const i128 = (v) => StellarSdk.nativeToScVal(v, { type: "i128" });
+const u128 = (v) => StellarSdk.nativeToScVal(v, { type: "u128" });
+const address = (id) => StellarSdk.Address.fromString(id).toScVal();
 const mapEntry = (key, val) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(key), val });
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
@@ -85,8 +93,13 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     /** The SDEX's order book: one price each way without end (`bid` / `ask`), or its offers, best
      *  first, as [price, XLM] (`bids` / `asks`). null: no offers at all. */
     sdex: bids || asks ? { bid, ask, ...(bids && { bids }), ...(asks && { asks }) } : { bid, ask },
+    /** Aquarius: what its pools pay, as `{ bid, ask }`; `says: { bid, ask }` when its route finder promises
+     *  something else, `endsIn` when the route it names ends in another token, `fails` when its router
+     *  refuses every swap. null: no route. */
+    aqua: null,
     pools: pools.map((p) => ({ ...p, updated: BigInt(Math.floor(time)) })),
-    /** Every HTTP request the bot made: "horizon /accounts", "rpc sendTransaction" ("rpc2 ..." to the backup), ... */
+    /** Every HTTP request the bot made: "horizon /accounts", "rpc sendTransaction" ("rpc2 ..." to the backup),
+     *  "aquarius /find-path/", ... */
     calls: [],
     /** Every transaction accepted for inclusion, in order, with what became of it. */
     submitted: [],
@@ -148,6 +161,11 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
       now: () => Math.floor(ledger.time * 1000),
     },
   };
+
+  /** What Aquarius's pools pay, at `prices` or their own. */
+  function aquaOut(sellNative, amount, { bid: b, ask: a } = ledger.aqua) {
+    return sellNative ? BigInt(Math.floor(Number(amount) * b)) : BigInt(Math.floor(Number(amount) / a));
+  }
 
   /** One side of the order book: price `n` (USDC per XLM, 7 decimals) and what each offer comes to in both assets. */
   function offers(sellNative) {
@@ -229,25 +247,25 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
       return succeeded(CLASSIC_FEE, xdr.OperationResultTr.changeTrust(xdr.ChangeTrustResult.changeTrustSuccess()));
     }
 
-    // The vault: swap(from, to, token_in, token_out, amount_in, min_out).
-    const fee = RESOURCE_FEE + 200n;
+    // A contract: the vault's swap, or a swap through Aquarius's router.
+    const call = contractCall(tx);
+    const fee = (call?.name === "swap_chained" ? AQUA_RESOURCE_FEE : RESOURCE_FEE) + 200n;
     const tr = (r) => xdr.OperationResultTr.invokeHostFunction(r);
-    const call = swapCall(tx);
-    const result = call ? runSwap(call) : { error: "not a vault swap" };
+    const result = run(call);
     if (result.error) {
       entry.error = result.error;
       return failed(fee, tr(xdr.InvokeHostFunctionResult.invokeHostFunctionTrapped()));
     }
     const declared = BigInt(tx.toEnvelope().v1().tx().ext().sorobanData().resources().instructions());
-    if (RAW_INSTRUCTIONS + BigInt(ledger.extraInstructions?.(entry) ?? 0) > declared) {
+    if ((call.name === "swap_chained" ? AQUA_INSTRUCTIONS : RAW_INSTRUCTIONS) + BigInt(ledger.extraInstructions?.(entry) ?? 0) > declared) {
       entry.error = "operation instructions exceeds amount specified";
       return failed(fee, tr(xdr.InvokeHostFunctionResult.invokeHostFunctionResourceLimitExceeded()));
     }
-    ledger.pools = result.pools;
+    if (result.pools) ledger.pools = result.pools;
     credit(source, call.tokenIn, -call.amountIn);
     credit(accounts.get(call.to), call.tokenOut, result.amountOut);
     entry.received = result.amountOut;
-    return succeeded(fee, tr(xdr.InvokeHostFunctionResult.invokeHostFunctionSuccess(Buffer.alloc(32))), ledger.omitMeta ? {} : { resultMetaXdr: sorobanMeta(ledger.voidReturn ? xdr.ScVal.scvVoid() : i128(result.amountOut)) });
+    return succeeded(fee, tr(xdr.InvokeHostFunctionResult.invokeHostFunctionSuccess(Buffer.alloc(32))), ledger.omitMeta ? {} : { resultMetaXdr: sorobanMeta(ledger.voidReturn ? xdr.ScVal.scvVoid() : call.returns(result.amountOut)) });
   }
 
   function credit(account, token, amount) {
@@ -255,16 +273,46 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     else account.usdc += amount;
   }
 
-  function swapCall(tx) {
+  /** The contract call in a transaction: the vault's `pools` or `swap`, or `swap_chained` of Aquarius's router. */
+  function contractCall(tx) {
     const op = tx.operations[0];
     if (op.type !== "invokeHostFunction" || op.func.switch().name !== "hostFunctionTypeInvokeContract") return null;
     const invoke = op.func.invokeContract();
-    if (StellarSdk.Address.fromScAddress(invoke.contractAddress()).toString() !== VAULT) return null;
+    const contract = StellarSdk.Address.fromScAddress(invoke.contractAddress()).toString();
     const name = invoke.functionName().toString();
     const args = invoke.args().map((a) => StellarSdk.scValToNative(a));
-    if (name !== "swap") return { name };
-    const [from, to, tokenIn, tokenOut, amountIn, minOut] = args;
-    return { name, source: tx.source, from, to, tokenIn, tokenOut, amountIn: BigInt(amountIn), minOut: BigInt(minOut) };
+    if (contract === VAULT && name === "pools") return { name };
+    if (contract === VAULT && name === "swap") {
+      const [from, to, tokenIn, tokenOut, amountIn, minOut] = args;
+      return { name, source: tx.source, from, to, tokenIn, tokenOut, amountIn: BigInt(amountIn), minOut: BigInt(minOut), returns: i128 };
+    }
+    if (contract === AQUARIUS.router && name === "swap_chained") {
+      const [user, chain, tokenIn, amountIn, minOut] = args;
+      return { name, source: tx.source, from: user, to: user, chain, tokenIn, tokenOut: String(chain.at(-1)[2]), amountIn: BigInt(amountIn), minOut: BigInt(minOut), returns: u128, invoke, auth: op.auth };
+    }
+    return null;
+  }
+
+  const run = (call) => (call?.name === "swap" ? runSwap(call) : call?.name === "swap_chained" ? runRouter(call) : { error: "HostError: Error(WasmVm, MissingValue)" });
+
+  /** The router: the user's authorization for this very call and for the one transfer it makes, the balance, the minimum. */
+  function runRouter(call) {
+    const invocation = (contractFn, subInvocations = []) =>
+      new xdr.SorobanAuthorizedInvocation({ function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(contractFn), subInvocations });
+    const transfer = new xdr.InvokeContractArgs({
+      contractAddress: StellarSdk.Address.fromString(call.tokenIn).toScAddress(),
+      functionName: "transfer",
+      args: [address(call.from), address(AQUARIUS.router), i128(call.amountIn)],
+    });
+    const needed = invocation(call.invoke, [invocation(transfer)]).toXDR("base64");
+    const given = call.auth.filter((e) => e.credentials().switch().name === "sorobanCredentialsSourceAccount").map((e) => e.rootInvocation().toXDR("base64"));
+    if (call.from !== call.source || !given.includes(needed)) return { error: "HostError: Error(Auth, InvalidAction)" };
+    const user = accounts.get(call.from);
+    const have = call.tokenIn === XLM_SAC ? user.xlm - minBalance(user) : user.usdc ?? -1n;
+    if (have < call.amountIn) return { error: "HostError: Error(Contract, #10)" };
+    if (!ledger.aqua || ledger.aqua.fails) return { error: "HostError: Error(Contract, #2001)" };
+    const amountOut = aquaOut(call.tokenIn === XLM_SAC, call.amountIn);
+    return amountOut < call.minOut ? { error: "HostError: Error(Contract, #2006)" } : { amountOut };
   }
 
   /** The contract's checks, in its order: auth, amounts, the math, min_out, the transfer in. */
@@ -316,16 +364,17 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
 
     if (method === "simulateTransaction") {
       const tx = StellarSdk.TransactionBuilder.fromXDR(params.transaction, PASSPHRASE);
-      const call = swapCall(tx);
+      const call = contractCall(tx);
+      const [counted, resourceFee] = call?.name === "swap_chained" ? [AQUA_INSTRUCTIONS, AQUA_RESOURCE_FEE] : [RAW_INSTRUCTIONS, RESOURCE_FEE];
       const leeway = BigInt(params.resourceConfig?.instructionLeeway ?? 0);
-      const margin = (RAW_INSTRUCTIONS * 4n) / 100n;
-      const instructions = RAW_INSTRUCTIONS + (leeway > margin ? leeway : margin);
+      const margin = (counted * 4n) / 100n;
+      const instructions = counted + (leeway > margin ? leeway : margin);
       const success = (retval) =>
         ok({
           latestLedger: ledgerSeq,
-          minResourceFee: RESOURCE_FEE.toString(),
+          minResourceFee: resourceFee.toString(),
           results: [{ auth: [], xdr: retval.toXDR("base64") }],
-          transactionData: new StellarSdk.SorobanDataBuilder().setResources(Number(instructions), 260, 1400).setResourceFee(RESOURCE_FEE.toString()).build().toXDR("base64"),
+          transactionData: new StellarSdk.SorobanDataBuilder().setResources(Number(instructions), 260, 1400).setResourceFee(resourceFee.toString()).build().toXDR("base64"),
           events: [],
         });
       if (call?.name === "pools") {
@@ -346,11 +395,8 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
           )
         );
       }
-      if (call?.name === "swap") {
-        const r = runSwap(call);
-        return r.error ? ok({ error: `${r.error}\n\nEvent log (newest first):\n   0: [Diagnostic Event] ...`, latestLedger: ledgerSeq, events: [] }) : success(i128(r.amountOut));
-      }
-      return ok({ error: "HostError: Error(WasmVm, MissingValue)", latestLedger: ledgerSeq, events: [] });
+      const r = run(call);
+      return r.error ? ok({ error: `${r.error}\n\nEvent log (newest first):\n   0: [Diagnostic Event] ...`, latestLedger: ledgerSeq, events: [] }) : success(call.returns(r.amountOut));
     }
 
     if (method === "sendTransaction") {
@@ -375,9 +421,11 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
       const op = tx.operations[0];
       const soroban = op.type === "invokeHostFunction";
       if (tx.operations.length !== 1) return reject("txMalformed");
-      if (soroban && !tx.toEnvelope().v1().tx().ext().sorobanData()) return reject("txSorobanInvalid");
-      if (BigInt(tx.fee) < (soroban ? RESOURCE_FEE + 100n : CLASSIC_FEE)) return reject("txInsufficientFee");
-      const entry = { hash, tx, op, type: soroban ? swapCall(tx)?.name ?? "invoke" : op.type, call: soroban ? swapCall(tx) : null, status: "PENDING", applyAt: (Math.floor(ledger.time / LEDGER_SECONDS) + 1) * LEDGER_SECONDS };
+      const declared = soroban ? tx.toEnvelope().v1().tx().ext().sorobanData() : null;
+      if (soroban && !declared) return reject("txSorobanInvalid");
+      if (BigInt(tx.fee) < CLASSIC_FEE + (declared ? declared.resourceFee().toBigInt() : 0n)) return reject("txInsufficientFee");
+      const call = contractCall(tx);
+      const entry = { hash, tx, op, type: soroban ? call?.name ?? "invoke" : op.type, call, status: "PENDING", applyAt: (Math.floor(ledger.time / LEDGER_SECONDS) + 1) * LEDGER_SECONDS };
       pending.push(entry);
       ledger.submitted.push(entry);
       ledger.onSubmit?.(entry);
@@ -432,12 +480,29 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     return json({ status: 404 }, 404);
   }
 
+  // ─── Aquarius's route finder ───────────────────────────────────────────────
+
+  function aquarius(url, init) {
+    const call = `aquarius ${url.pathname.slice("/v1".length)}`;
+    const instead = hooked(call, init);
+    if (instead) return instead;
+    if (call !== "aquarius /find-path/" || init.method !== "POST") return json({ detail: "Not found." }, 404);
+    tick();
+    const { token_in_address: tokenIn, token_out_address: tokenOut, amount } = JSON.parse(init.body);
+    if (!ledger.aqua) return json({ success: false, swap_chain_xdr: "", pools: [], tokens: [], tokens_addresses: [], amount: 0, amount_with_fee: 0 });
+    const out = Number(aquaOut(tokenIn === XLM_SAC, BigInt(amount), ledger.aqua.says));
+    const end = ledger.aqua.endsIn ?? tokenOut;
+    const hop = xdr.ScVal.scvVec([xdr.ScVal.scvVec([address(tokenIn), address(end)]), xdr.ScVal.scvBytes(Buffer.alloc(32, 7)), address(end)]);
+    return json({ success: true, swap_chain_xdr: xdr.ScVal.scvVec([hop]).toXDR("base64"), pools: [HITZ], tokens: ["USDC", "native"], tokens_addresses: [tokenIn, end], amount: out, amount_with_fee: out });
+  }
+
   async function handle(input, init) {
     const url = new URL(input);
     const answer = () => {
       if (url.host === "rpc.test") return rpc("rpc", JSON.parse(init.body), init);
       if (url.host === "rpc2.test") return rpc("rpc2", JSON.parse(init.body), init);
       if (url.host === "horizon.test") return horizon(url, init);
+      if (url.host === "aqua.test") return aquarius(url, init);
       throw new Error(`the bot called an unexpected host: ${url.host}`);
     };
     const response = await answer();

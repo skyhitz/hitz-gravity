@@ -10,7 +10,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { botStatus, runBot } from "../functions/_lib/arb-ops.ts";
 import { testDb } from "./helpers/d1.mjs";
 import { fakeKv } from "./helpers/kv.mjs";
-import { HITZ, makeLedger, PASSPHRASE, units, USDC_ISSUER, USDC_SAC, VAULT, XLM_SAC } from "./helpers/ledger.mjs";
+import { AQUARIUS, HITZ, makeLedger, PASSPHRASE, units, USDC_ISSUER, USDC_SAC, VAULT, XLM_SAC } from "./helpers/ledger.mjs";
 
 /** The SDEX on Nov 11, 2026: the vault paid 5.9% more for XLM. */
 const SDEX = { bid: 0.1503063, ask: 0.150481 };
@@ -121,6 +121,29 @@ test("the backup RPC servers in the settings carry a run the first one can't", a
   assert.equal((await w.run({ backupRpcUrls: "" })).action, "error");
   const summary = await w.run({ backupRpcUrls: " https://rpc2.test , " });
   assert.equal(summary.action, "trade", summary.error ?? summary.reason);
+});
+
+test("Aquarius is a market when the settings name its route finder and its router, and only then", async () => {
+  const [aquariusApi, aquariusRouter] = [AQUARIUS.api, AQUARIUS.router];
+  for (const [over, venue] of [[{ aquariusApi, aquariusRouter }, "aquarius"], [{ aquariusApi: `${aquariusApi}/ `, aquariusRouter }, "aquarius"], [{ aquariusApi }, "sdex"], [{ aquariusRouter }, "sdex"], [{ aquariusApi, aquariusRouter: "G123" }, "sdex"], [{}, "sdex"]]) {
+    const w = setup();
+    w.ledger.aqua = { bid: 0.1497, ask: 0.1499 };
+    const summary = await w.run(over);
+    assert.equal(summary.action, "trade", summary.error ?? summary.reason);
+    assert.equal(summary.venue, venue, JSON.stringify(over));
+    const status = await botStatus(w.deps, w.vars(over));
+    assert.equal(status.recent[0].venue, venue);
+    assert.deepEqual(status.last_run.aquarius, venue === "aquarius" ? { bid: 0.1497, ask: 0.1499 } : null);
+  }
+});
+
+test("runs logged before Aquarius read as the SDEX's", async () => {
+  const w = setup({ sdex: IN_LINE });
+  w.logged("setup");
+  w.logged("trade", { profit: 0.5 });
+  w.logged("rebalance");
+  w.logged("error");
+  assert.deepEqual((await botStatus(w.deps, w.vars())).recent.map((r) => [r.action, r.venue]), [["error", null], ["rebalance", "sdex"], ["trade", "sdex"], ["setup", null]]);
 });
 
 test("live without the key runs as a dry run and says why", async () => {

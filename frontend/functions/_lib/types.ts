@@ -83,6 +83,9 @@ export interface Env {
   ARB_BOT_MODE?: string;
   ARB_BOT_ADDRESS?: string;
   ARB_BOT_SECRET?: string;
+  /** Aquarius's route finder and router contract: the bot's second market. Without both it trades on the SDEX alone. */
+  AQUARIUS_API?: string;
+  AQUARIUS_ROUTER?: string;
   /** Optional overrides of the bot's defaults (numbers as strings). */
   ARB_BOT_MIN_PROFIT_XLM?: string;
   ARB_BOT_MAX_TRADE_XLM?: string;
