@@ -584,11 +584,16 @@ async function rpcCall<T>(net: Net, method: string, params: unknown): Promise<T>
 
 const horizonGet = <T>(net: Net, path: string) => request<T>(net, [net.cfg.horizonUrl], path, { headers: { Accept: "application/json" } });
 
-/** Simulate a transaction; `instructionLeeway` asks for that many instructions on top of the count (the RPC's default is 4%). */
+/**
+ * Simulate a transaction; `instructionLeeway` asks for that many instructions on top of the count (the RPC's
+ * default is 4%). Its events and the ledger changes it lists are dropped unread: the bot has no use for them,
+ * and one in a format newer than the SDK would make the rest unreadable (Aquarius's testnet pools, which run
+ * another contract's code by reference, are one).
+ */
 async function simulate(net: Net, tx: StellarSdk.Transaction, instructionLeeway = 0): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
   const params = instructionLeeway ? { transaction: tx.toXDR(), resourceConfig: { instructionLeeway } } : { transaction: tx.toXDR() };
   const response = await rpcCall<StellarSdk.rpc.Api.RawSimulateTransactionResponse>(net, "simulateTransaction", params);
-  return StellarSdk.rpc.parseRawSimulation(response);
+  return StellarSdk.rpc.parseRawSimulation({ ...response, events: [], stateChanges: undefined });
 }
 
 /** A Soroban call's return value, from its transaction meta. */

@@ -776,6 +776,16 @@ test("Cloudflare's own errors in front of Horizon are asked again", async () => 
   }
 });
 
+test("a simulation is used even when it lists ledger changes the SDK can't read", async () => {
+  // Aquarius's testnet pools run another contract's code by reference, a format newer than the SDK. The
+  // RPC lists such a pool among what a swap would change; the bot has no use for that list.
+  const { ledger, run } = withAquarius({ bid: 0.1547, ask: 0.1499 });
+  ledger.stateChanges = [{ type: "updated", key: "bmV3ZXI=", before: "bmV3ZXI=", after: "bmV3ZXI=" }];
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.equal(report.venue, "aquarius", report.aquarius.note);
+});
+
 test("a server that never answers is given up after ten seconds, and the next one is asked", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {

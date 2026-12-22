@@ -128,6 +128,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
     tryAgainLater: 0, // answer this many sendTransaction calls with TRY_AGAIN_LATER
     behind: 0, // answer this many sends of a vault transaction with txBadSeq, as an RPC node a ledger behind would
     omitMeta: false, // getTransaction without resultMetaXdr
+    stateChanges: null, // the ledger changes a simulation lists, as the RPC words them
     voidReturn: false, // a vault swap whose return value is void instead of the amount
 
     fund(address, { xlm = "0", usdc = null, sequence = 1000n } = {}) {
@@ -393,6 +394,7 @@ export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time =
           results: [{ auth: [], xdr: retval.toXDR("base64") }],
           transactionData: new StellarSdk.SorobanDataBuilder().setResources(Number(instructions), 260, 1400).setResourceFee(resourceFee.toString()).build().toXDR("base64"),
           events: [],
+          ...(ledger.stateChanges && { stateChanges: ledger.stateChanges }),
         });
       if (call?.name === "pools") {
         const now = ledger.now();
