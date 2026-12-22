@@ -85,7 +85,7 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
     /** The SDEX: set to null for "no route". */
     sdex: { bid, ask },
     pools: pools.map((p) => ({ ...p, updated: BigInt(Math.floor(time)) })),
-    /** Every HTTP request the bot made: "horizon /accounts", "rpc sendTransaction", ... */
+    /** Every HTTP request the bot made: "horizon /accounts", "rpc sendTransaction" ("rpc2 ..." to the backup), ... */
     calls: [],
     /** Every transaction accepted for inclusion, in order, with what became of it. */
     submitted: [],
@@ -96,6 +96,10 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
     rpcDown: null, // (method) => boolean: answer that RPC call with HTTP 503
     horizonDown: null, // (path) => boolean
     rateLimit: null, // (call) => boolean: answer with HTTP 429; call as in `calls`, e.g. "rpc sendTransaction"
+    fail: null, // (call) => number | undefined: answer with that HTTP status
+    hang: null, // (call) => boolean: never answer; only the request's own signal ends it
+    loseAnswer: null, // (call) => boolean: do what was asked, then answer HTTP 502 in place of the answer
+    queueFull: null, // (call) => "error" | "result" | undefined: the RPC is up but its queue is full, said either way it says so
     extraInstructions: null, // (entry) => number: instructions a vault swap needs beyond what its simulation counted
     tryAgainLater: 0, // answer this many sendTransaction calls with TRY_AGAIN_LATER
     behind: 0, // answer this many sends of a vault transaction with txBadSeq, as an RPC node a ledger behind would
@@ -269,12 +273,27 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
 
   const limited = () => new Response("rate limited", { status: 429, headers: { "Retry-After": "1" } });
 
-  function rpc(method, params) {
-    ledger.calls.push(`rpc ${method}`);
-    if (ledger.rateLimit?.(`rpc ${method}`)) return limited();
+  /** A call one of the hooks answers instead of the network. */
+  function hooked(call, init) {
+    ledger.calls.push(call);
+    if (ledger.hang?.(call)) {
+      return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+    }
+    if (ledger.rateLimit?.(call)) return limited();
+    const status = ledger.fail?.(call);
+    return status ? new Response("error", { status }) : null;
+  }
+
+  function rpc(server, { method, params }, init) {
+    const call = `${server} ${method}`;
+    const instead = hooked(call, init);
+    if (instead) return instead;
     if (ledger.rpcDown?.(method)) return new Response("unavailable", { status: 503 });
     tick();
     const ok = (result) => json({ jsonrpc: "2.0", id: 1, result });
+    const full = ledger.queueFull?.(call);
+    if (full === "error") return json({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "preflight queue full; retry later" } });
+    if (full === "result") return ok({ error: "preflight queue full", latestLedger: ledgerSeq, events: [] });
 
     if (method === "simulateTransaction") {
       const tx = StellarSdk.TransactionBuilder.fromXDR(params.transaction, PASSPHRASE);
@@ -321,6 +340,7 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
       const reject = (code) => ok({ status: "ERROR", hash, errorResultXdr: txResult(0n, xdr.TransactionResultResult[code]()), ...head() });
       const source = accounts.get(tx.source);
       if (!source) return reject("txNoAccount");
+      if (pending.some((e) => e.hash === hash)) return ok({ status: "DUPLICATE", hash, ...head() });
       if (ledger.tryAgainLater > 0 || pending.some((e) => e.tx.source === tx.source)) {
         if (ledger.tryAgainLater > 0) ledger.tryAgainLater--;
         return ok({ status: "TRY_AGAIN_LATER", hash, ...head() });
@@ -331,8 +351,8 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
         ledger.behind--;
         return reject("txBadSeq");
       }
-      if (BigInt(tx.sequence) !== source.sequence + 1n) return reject("txBadSeq");
       if (!tx.timeBounds || Number(tx.timeBounds.maxTime) < ledger.time) return reject("txTooLate");
+      if (BigInt(tx.sequence) !== source.sequence + 1n) return reject("txBadSeq");
       const op = tx.operations[0];
       const soroban = op.type === "invokeHostFunction";
       if (tx.operations.length !== 1) return reject("txMalformed");
@@ -354,11 +374,10 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
 
   // ─── Horizon ───────────────────────────────────────────────────────────────
 
-  function horizon(url) {
+  function horizon(url, init) {
     const path = url.pathname;
-    const call = `horizon ${path.startsWith("/accounts/") ? "/accounts" : path}`;
-    ledger.calls.push(call);
-    if (ledger.rateLimit?.(call)) return limited();
+    const instead = hooked(`horizon ${path.startsWith("/accounts/") ? "/accounts" : path}`, init);
+    if (instead) return instead;
     if (ledger.horizonDown?.(path)) return new Response("unavailable", { status: 503 });
     tick();
     if (path.startsWith("/accounts/")) {
@@ -395,16 +414,20 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
 
   async function handle(input, init) {
     const url = new URL(input);
-    if (url.host === "rpc.test") {
-      const { method, params } = JSON.parse(init.body);
-      return rpc(method, params);
-    }
-    if (url.host === "horizon.test") return horizon(url);
-    throw new Error(`the bot called an unexpected host: ${url.host}`);
+    const answer = () => {
+      if (url.host === "rpc.test") return rpc("rpc", JSON.parse(init.body), init);
+      if (url.host === "rpc2.test") return rpc("rpc2", JSON.parse(init.body), init);
+      if (url.host === "horizon.test") return horizon(url, init);
+      throw new Error(`the bot called an unexpected host: ${url.host}`);
+    };
+    const response = await answer();
+    return ledger.loseAnswer?.(ledger.calls.at(-1)) ? new Response("bad gateway", { status: 502 }) : response;
   }
 
   return ledger;
 }
+
+export const BACKUP_RPC = "https://rpc2.test";
 
 /** The bot's configuration against a simulated ledger. */
 export function botConfig(ledger, keypair, overrides = {}) {

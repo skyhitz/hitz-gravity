@@ -114,6 +114,15 @@ test("switched off, or without a valid address, nothing runs", async () => {
   }
 });
 
+test("the backup RPC servers in the settings carry a run the first one can't", async () => {
+  const w = setup();
+  w.ledger.fail = (call) => (call.startsWith("rpc ") ? 522 : undefined);
+  assert.equal((await w.run()).action, "error");
+  assert.equal((await w.run({ backupRpcUrls: "" })).action, "error");
+  const summary = await w.run({ backupRpcUrls: " https://rpc2.test , " });
+  assert.equal(summary.action, "trade", summary.error ?? summary.reason);
+});
+
 test("live without the key runs as a dry run and says why", async () => {
   const w = setup();
   const summary = await w.run({ secret: undefined });

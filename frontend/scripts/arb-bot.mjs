@@ -16,7 +16,8 @@
 //   --every <seconds>   keep running at this interval (default: run once)
 //   --min-profit <xlm>  smallest profit worth a trade, after fees (default 0.02)
 //   --max-trade <xlm>   largest trade, in XLM or its USDC value (default 150)
-// Environment: ARB_BOT_SECRET, RPC_URL, HORIZON_URL.
+// Environment: ARB_BOT_SECRET, RPC_URL (one Soroban RPC server, or several
+// separated by commas: the next is asked when one doesn't answer), HORIZON_URL.
 //
 // The account needs XLM. A live run adds the USDC trustline if it is missing
 // and converts half the XLM to USDC on the SDEX, since a round trip uses
@@ -26,8 +27,12 @@
 import { Keypair } from "@stellar/stellar-sdk";
 import { DEFAULTS, runOnce } from "../functions/_lib/arb.ts";
 
+const RPC_URLS = "https://soroban-rpc.mainnet.stellar.gateway.fm,https://mainnet.sorobanrpc.com,https://rpc.lightsail.network";
+const [rpcUrl, ...backupRpcUrls] = (process.env.RPC_URL ?? RPC_URLS).split(",").map((url) => url.trim()).filter(Boolean);
+
 const MAINNET = {
-  rpcUrl: process.env.RPC_URL ?? "https://soroban-rpc.mainnet.stellar.gateway.fm",
+  rpcUrl,
+  backupRpcUrls,
   horizonUrl: (process.env.HORIZON_URL ?? "https://horizon.stellar.org").replace(/\/$/, ""),
   networkPassphrase: "Public Global Stellar Network ; September 2015",
   vault: "CDEISYZM526FZJ4PDWNVKD7UHXFO4ATT46K47YTUQAOLWZQV64ANNBWU",

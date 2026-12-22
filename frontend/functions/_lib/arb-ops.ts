@@ -24,6 +24,8 @@ export interface BotVars {
   /** Its key. Live mode needs it and refuses a key for another account. */
   secret?: string;
   rpcUrl: string;
+  /** More Soroban RPC servers, comma-separated, asked when the first doesn't answer. */
+  backupRpcUrls?: string;
   horizonUrl: string;
   networkPassphrase: string;
   vault: string;
@@ -109,6 +111,7 @@ export async function runBot(deps: BotDeps, vars: BotVars): Promise<Record<strin
 
   const report = await runOnce({
     rpcUrl: vars.rpcUrl,
+    backupRpcUrls: (vars.backupRpcUrls ?? "").split(",").map((url) => url.trim()).filter(Boolean),
     horizonUrl: vars.horizonUrl.replace(/\/$/, ""),
     networkPassphrase: vars.networkPassphrase,
     vault: vars.vault,

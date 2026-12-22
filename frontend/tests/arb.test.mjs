@@ -7,11 +7,11 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { swap } from "../app/lib/vaultMath.ts";
 import { pathPaymentReceived, planTrade, returnValueOf, runOnce } from "../functions/_lib/arb.ts";
-import { botConfig, HITZ, MAINNET_POOLS, makeLedger, units, USDC_SAC, XLM_SAC } from "./helpers/ledger.mjs";
+import { BACKUP_RPC, botConfig, HITZ, MAINNET_POOLS, makeLedger, units, USDC_SAC, XLM_SAC } from "./helpers/ledger.mjs";
 
 const POOLS = MAINNET_POOLS.map((p) => ({ ...p, updated: 0n }));
 /** The SDEX on Nov 11, 2026: the vault paid 5.9% more for XLM. */
@@ -394,6 +394,101 @@ test("an RPC that stays rate-limited ends the run as an error after a few tries,
   assert.deepEqual(ledger.submitted, []);
   const tries = ledger.calls.filter((c) => c === "rpc simulateTransaction").length;
   assert.ok(tries >= 2 && tries <= 4, `${tries} tries`);
+});
+
+test("with its first RPC server down, the next one carries the whole round trip, and the dead one is asked once", async () => {
+  // Dec 2, 2026: six runs in a day ended on HTTP 522 from the one server the bot had.
+  const { ledger, run } = world();
+  ledger.fail = (call) => (call.startsWith("rpc ") ? 522 : undefined);
+  const report = await run({ backupRpcUrls: [BACKUP_RPC] });
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.deepEqual(ledger.submitted.map((e) => e.status), ["SUCCESS", "SUCCESS"]);
+  assert.equal(ledger.calls.filter((c) => c.startsWith("rpc ")).length, 1);
+});
+
+test("an RPC server that goes down between the two legs doesn't strand the trade", async () => {
+  const { ledger, run } = world();
+  ledger.fail = (call) => (call.startsWith("rpc ") && ledger.submitted.length ? 522 : undefined);
+  const report = await run({ backupRpcUrls: [BACKUP_RPC] });
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.deepEqual(ledger.submitted.map((e) => [e.tx.sequence, e.status]), [["1001", "SUCCESS"], ["1002", "SUCCESS"]]);
+});
+
+test("a server that is up but says its queue is full is a busy one, however it says so", async () => {
+  // Nov 18 and Dec 1, 2026: "preflight queue full", once as a simulation's result and once as an RPC error.
+  for (const how of ["result", "error"]) {
+    const elsewhere = world();
+    elsewhere.ledger.queueFull = (call) => (call === "rpc simulateTransaction" ? how : undefined);
+    const report = await elsewhere.run({ backupRpcUrls: [BACKUP_RPC] });
+    assert.equal(report.action, "trade", `${how}: ${report.error ?? report.reason}`);
+    // With nowhere else to go, the same server is asked again.
+    const again = world();
+    let full = 2;
+    again.ledger.queueFull = (call) => (call === "rpc simulateTransaction" && full-- > 0 ? how : undefined);
+    const second = await again.run();
+    assert.equal(second.action, "trade", `${how}: ${second.error ?? second.reason}`);
+  }
+});
+
+test("Cloudflare's own errors in front of Horizon are asked again", async () => {
+  // Nov 29 and Dec 8, 2026: two runs ended on HTTP 525 and 522 from Horizon.
+  for (const status of [520, 522, 525]) {
+    const { ledger, run } = world();
+    let failures = 2;
+    ledger.fail = (call) => (call.startsWith("horizon ") && failures-- > 0 ? status : undefined);
+    const report = await run();
+    assert.equal(report.action, "trade", `${status}: ${report.error ?? report.reason}`);
+  }
+});
+
+test("a server that never answers is given up after ten seconds, and the next one is asked", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { ledger, run } = world();
+    ledger.hang = (call) => {
+      if (!call.startsWith("rpc ")) return false;
+      setImmediate(() => mock.timers.tick(10_000));
+      return true;
+    };
+    const report = await run({ backupRpcUrls: [BACKUP_RPC] });
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a server that refuses the bot is not asked again; the next one is, at once", async () => {
+  // A free server that starts to want a key: waiting won't change its mind.
+  const { ledger, run } = world();
+  ledger.fail = (call) => (call.startsWith("rpc ") ? 403 : undefined);
+  const report = await run({ backupRpcUrls: [BACKUP_RPC] });
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  assert.equal(ledger.calls.filter((c) => c.startsWith("rpc ")).length, 1);
+
+  const alone = world();
+  alone.ledger.fail = ledger.fail;
+  const second = await alone.run();
+  assert.equal(second.action, "error");
+  assert.match(second.error, /403/);
+  assert.equal(alone.ledger.calls.filter((c) => c.startsWith("rpc ")).length, 1);
+});
+
+test("a leg that landed although its answer was lost counts as landed, not as refused", async () => {
+  // Sent again two ledgers later it gets txBadSeq; sent again after its validity, txTooLate.
+  for (const seconds of [10, 70]) {
+    const { ledger, run } = world();
+    const lost = new Set();
+    ledger.loseAnswer = (call) => {
+      if (!call.endsWith("sendTransaction") || lost.has(ledger.submitted.length)) return false;
+      lost.add(ledger.submitted.length);
+      ledger.time += seconds;
+      return true;
+    };
+    const report = await run();
+    assert.equal(report.action, "trade", `${seconds} s: ${report.error ?? report.reason}`);
+    assert.equal(lost.size, 2);
+    assert.deepEqual(ledger.submitted.map((e) => e.status), ["SUCCESS", "SUCCESS"]);
+  }
 });
 
 test("a vault leg that is accepted but never lands is sent again, and the round trip finishes", async () => {

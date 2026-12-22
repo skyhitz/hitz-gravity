@@ -118,6 +118,8 @@ EMAIL_FROM = "noreply@skyhitz.io"
 EMAIL_FROM_NAME = "HITZ"
 HITZ_CONTRACT_ID = "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU"
 RPC_URL = "https://soroban-rpc.mainnet.stellar.gateway.fm"
+# More public Soroban RPC servers, comma-separated: the arbitrage bot moves to the next when one doesn't answer.
+RPC_BACKUP_URLS = "https://mainnet.sorobanrpc.com,https://rpc.lightsail.network"
 HORIZON_URL = "https://horizon.stellar.org"
 NETWORK_PASSPHRASE = "Public Global Stellar Network ; September 2015"
 # Gateway guards (functions/_lib/stellar.ts, limits.ts). Email accounts are

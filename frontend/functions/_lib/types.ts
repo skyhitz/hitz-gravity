@@ -41,6 +41,8 @@ export interface Env {
   EMAIL_FROM_NAME: string;
   HITZ_CONTRACT_ID: string;
   RPC_URL: string;
+  // More Soroban RPC servers, comma-separated. The arbitrage bot asks them when RPC_URL doesn't answer.
+  RPC_BACKUP_URLS?: string;
   HORIZON_URL: string;
   NETWORK_PASSPHRASE: string;
 

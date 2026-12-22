@@ -43,6 +43,8 @@ export interface Io {
 
 export interface ArbConfig {
   rpcUrl: string;
+  /** More Soroban RPC servers, asked in this order when the first doesn't answer. */
+  backupRpcUrls?: readonly string[];
   horizonUrl: string;
   networkPassphrase: string;
   /** Sovereign Vault contract. */
@@ -210,11 +212,13 @@ const SEND_ATTEMPTS = 4;
  * the largest drift in the bot's first 69 swaps, and adds about 0.000015 XLM to the leg's fee.
  */
 const INSTRUCTION_LEEWAY = 500_000;
-/** An RPC or Horizon answer worth asking again: the server was busy, not the request wrong. */
-const RETRY_STATUSES = new Set([429, 502, 503, 504]);
-/** Waits before the second and third tries, in milliseconds; a Retry-After of up to 5 seconds is honoured. */
+/** A server that hasn't answered in this long is taken as down, in milliseconds. */
+const ANSWER_WITHIN_MS = 10_000;
+/** Waits before the second and third rounds of asking, in milliseconds; a Retry-After of up to 5 seconds is honoured. */
 const RETRY_WAITS_MS = [1000, 2000];
 const RETRY_AFTER_MAX_MS = 5000;
+/** JSON-RPC errors that blame the request (unreadable, invalid, no such method, wrong parameters): any server would say the same. */
+const RPC_REQUEST_ERRORS = new Set([-32700, -32600, -32601, -32602]);
 /** Rebalance when one side holds less than this share of the inventory's value. */
 const REBALANCE_BELOW = 0.2;
 /** ...and only at a price within this share of the going one. */
@@ -388,6 +392,8 @@ function planRebalance(balances: { xlm: bigint; usdc: bigint }, market: Market):
 interface Net {
   cfg: ArbConfig;
   io: Io;
+  /** Soroban RPC servers, the one that answered last first. */
+  rpcs: string[];
   asset: Record<Side, StellarSdk.Asset>;
   sac: Record<Side, string>;
 }
@@ -404,41 +410,93 @@ function netOf(cfg: ArbConfig): Net {
   return {
     cfg,
     io: { ...defaultIo, ...cfg.io },
+    rpcs: [cfg.rpcUrl, ...(cfg.backupRpcUrls ?? [])],
     asset: { XLM: xlm, USDC: usdc },
     sac: { XLM: xlm.contractId(cfg.networkPassphrase), USDC: usdc.contractId(cfg.networkPassphrase) },
   };
 }
 
-/**
- * A request to the RPC or Horizon, asked again when the server is busy (HTTP 429, 502, 503, 504) or
- * the connection drops. Safe for every request the bot makes: reads and simulations change nothing,
- * and a signed transaction sent twice is applied once (the network knows it by its hash).
- */
-async function request(net: Net, url: string, init?: RequestInit): Promise<Response> {
-  for (let attempt = 0; ; attempt++) {
-    let res: Response | undefined;
-    try {
-      res = await net.io.fetch(url, init);
-    } catch (err) {
-      if (attempt >= RETRY_WAITS_MS.length) throw err;
-    }
-    if (res && (!RETRY_STATUSES.has(res.status) || attempt >= RETRY_WAITS_MS.length)) return res;
-    const retryAfter = Number(res?.headers.get("retry-after") ?? "") * 1000;
-    await net.io.sleep(Math.min(RETRY_AFTER_MAX_MS, Math.max(RETRY_WAITS_MS[attempt], Number.isFinite(retryAfter) ? retryAfter : 0)));
+/** What a server said: its HTTP status, and its JSON when that was a 200. */
+interface Answer<T> {
+  status: number;
+  body: T | null;
+}
+
+/** One request to one server, given up after ANSWER_WITHIN_MS. */
+async function askOne<T>(net: Net, url: string, init: RequestInit): Promise<Answer<T> & { retryAfterMs: number }> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(new Error(`no answer from ${new URL(url).host} in ${ANSWER_WITHIN_MS / 1000} seconds`)), ANSWER_WITHIN_MS);
+  try {
+    const res = await net.io.fetch(url, { ...init, signal: stop.signal });
+    const retryAfter = Number(res.headers.get("retry-after") ?? "") * 1000;
+    return { status: res.status, body: res.ok ? ((await res.json()) as T) : null, retryAfterMs: Number.isFinite(retryAfter) ? retryAfter : 0 };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
+/**
+ * Ask until a server answers: each one in turn, at once, then after a wait the whole list again if any
+ * of them was only busy or out of reach (HTTP 429 or 5xx, Cloudflare's 52x among them; a dropped
+ * connection; no answer in time; `isBusy` of what it said). The server that answers moves to the front
+ * of `servers`, so the rest of the run asks it first. Safe for every request the bot makes: reads and
+ * simulations change nothing, and a signed transaction sent twice is applied once (the network knows it
+ * by its hash).
+ */
+async function request<T>(net: Net, servers: string[], path: string, init: RequestInit, isBusy: (body: T) => boolean = () => false): Promise<Answer<T>> {
+  for (let round = 0; ; round++) {
+    let last: Answer<T> | undefined;
+    let failure: unknown;
+    let askAgain = false;
+    let wait = RETRY_WAITS_MS[round];
+    for (const server of [...servers]) {
+      try {
+        const answer = await askOne<T>(net, server + path, init);
+        last = answer;
+        const busy = answer.body ? isBusy(answer.body) : answer.status === 429 || answer.status >= 500;
+        if (answer.body && !busy) {
+          servers.splice(servers.indexOf(server), 1);
+          servers.unshift(server);
+          return answer;
+        }
+        if (busy) {
+          askAgain = true;
+          wait = Math.max(wait, Math.min(RETRY_AFTER_MAX_MS, answer.retryAfterMs));
+        }
+      } catch (err) {
+        failure = err;
+        askAgain = true;
+      }
+    }
+    if (!askAgain || round >= RETRY_WAITS_MS.length) {
+      if (last) return last;
+      throw failure;
+    }
+    await net.io.sleep(wait);
+  }
+}
+
+interface RpcAnswer<T> {
+  result?: T;
+  error?: { code?: number; message?: string };
+}
+
+/** An RPC server that is up but couldn't serve us: an error of its own, or "preflight queue full" in place of a simulation. */
+function rpcIsBusy({ result, error }: RpcAnswer<unknown>): boolean {
+  if (error) return !RPC_REQUEST_ERRORS.has(error.code ?? 0);
+  const said = (result as { error?: unknown } | null | undefined)?.error;
+  return typeof said === "string" && /queue full/i.test(said);
+}
+
 async function rpcCall<T>(net: Net, method: string, params: unknown): Promise<T> {
-  const res = await request(net, net.cfg.rpcUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  if (!res.ok) throw new Error(`rpc ${method}: HTTP ${res.status}`);
-  const body = (await res.json()) as { result?: T; error?: { message?: string } };
+  const init = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) };
+  const { status, body } = await request<RpcAnswer<T>>(net, net.rpcs, "", init, rpcIsBusy);
+  if (!body) throw new Error(`rpc ${method}: HTTP ${status}`);
   if (body.error) throw new Error(`rpc ${method}: ${body.error.message ?? JSON.stringify(body.error)}`);
   return body.result as T;
 }
+
+const horizonGet = <T>(net: Net, path: string) => request<T>(net, [net.cfg.horizonUrl], path, { headers: { Accept: "application/json" } });
 
 /** Simulate a transaction; `instructionLeeway` asks for that many instructions on top of the count (the RPC's default is 4%). */
 async function simulate(net: Net, tx: StellarSdk.Transaction, instructionLeeway = 0): Promise<StellarSdk.rpc.Api.SimulateTransactionResponse> {
@@ -510,16 +568,15 @@ interface AccountView {
 
 async function readAccount(net: Net): Promise<AccountView> {
   const { cfg } = net;
-  const res = await request(net, `${cfg.horizonUrl}/accounts/${cfg.address}`, { headers: { Accept: "application/json" } });
-  if (res.status === 404) throw new Error(`account ${cfg.address} doesn't exist`);
-  if (!res.ok) throw new Error(`horizon ${res.status} reading the account`);
-  const acct = (await res.json()) as {
+  const { status, body: acct } = await horizonGet<{
     sequence: string;
     subentry_count: number;
     num_sponsoring?: number;
     num_sponsored?: number;
     balances: { asset_type: string; asset_code?: string; asset_issuer?: string; balance: string; selling_liabilities?: string }[];
-  };
+  }>(net, `/accounts/${cfg.address}`);
+  if (status === 404) throw new Error(`account ${cfg.address} doesn't exist`);
+  if (!acct) throw new Error(`horizon ${status} reading the account`);
   const native = acct.balances.find((b) => b.asset_type === "native");
   const entries = 2n + BigInt(acct.subentry_count) + BigInt(acct.num_sponsoring ?? 0) - BigInt(acct.num_sponsored ?? 0);
   const xlm = native ? raw(native.balance) - entries * BASE_RESERVE - raw(native.selling_liabilities ?? "0") - fromXlm(cfg.feeBufferXlm) : 0n;
@@ -545,10 +602,12 @@ interface Route {
 async function sdexQuote(net: Net, sell: Side, amount: bigint): Promise<Route | null> {
   const buy = net.asset[other(sell)];
   const dest = buy.isNative() ? "native" : `${buy.getCode()}:${buy.getIssuer()}`;
-  const url = `${net.cfg.horizonUrl}/paths/strict-send?${horizonAsset("source", net.asset[sell])}&source_amount=${fmt(amount)}&destination_assets=${encodeURIComponent(dest)}`;
-  const res = await request(net, url, { headers: { Accept: "application/json" } });
-  if (!res.ok) throw new Error(`horizon ${res.status} quoting the SDEX`);
-  const records = ((await res.json()) as { _embedded: { records: { destination_amount: string; path: { asset_type: string; asset_code?: string; asset_issuer?: string }[] }[] } })._embedded.records;
+  const { status, body } = await horizonGet<{ _embedded: { records: { destination_amount: string; path: { asset_type: string; asset_code?: string; asset_issuer?: string }[] }[] } }>(
+    net,
+    `/paths/strict-send?${horizonAsset("source", net.asset[sell])}&source_amount=${fmt(amount)}&destination_assets=${encodeURIComponent(dest)}`
+  );
+  if (!body) throw new Error(`horizon ${status} quoting the SDEX`);
+  const records = body._embedded.records;
   let best: Route | null = null;
   for (const r of records) {
     const out = raw(r.destination_amount);
@@ -601,7 +660,9 @@ function txResult(b64: string | undefined): StellarSdk.xdr.TransactionResult | u
  *
  * "Try again later" and a refused sequence number are sent again a few times:
  * the RPC is several nodes, and one that is a ledger behind doesn't know yet
- * that the run's previous transaction has landed.
+ * that the run's previous transaction has landed. A sequence number still
+ * refused after that, or a validity that has run out, can also mean that this
+ * transaction landed on an earlier send whose answer was lost: look first.
  */
 async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
   const hash = tx.hash().toString("hex");
@@ -609,12 +670,17 @@ async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
   let sendError: string | undefined;
   let refused = "tryAgainLater";
   let accepted = false;
+  const landed = async () => {
+    const seen = await rpcCall<{ status: string }>(net, "getTransaction", { hash }).catch(() => null);
+    return seen !== null && seen.status !== "NOT_FOUND";
+  };
   for (let attempt = 0; attempt < SEND_ATTEMPTS && !accepted && !sendError; attempt++) {
     if (attempt > 0) await net.io.sleep(POLL_MS);
     try {
       const sent = await rpcCall<{ status: string; errorResultXdr?: string }>(net, "sendTransaction", { transaction: tx.toXDR() });
       if (sent.status === "ERROR") {
         refused = resultCode(txResult(sent.errorResultXdr));
+        if (refused === "txTooLate") break;
         if (refused !== "txBadSeq") return { hash, status: "REJECTED", code: refused };
       } else if (sent.status === "TRY_AGAIN_LATER") {
         refused = "tryAgainLater";
@@ -625,7 +691,7 @@ async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
       sendError = messageOf(err);
     }
   }
-  if (!accepted && !sendError) return { hash, status: "REJECTED", code: refused };
+  if (!accepted && !sendError && !(await landed())) return { hash, status: "REJECTED", code: refused };
   for (;;) {
     await net.io.sleep(POLL_MS);
     let res: { status: string; resultXdr?: string; resultMetaXdr?: string; latestLedgerCloseTime?: string | number } | null = null;
