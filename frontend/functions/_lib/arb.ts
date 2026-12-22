@@ -4,10 +4,11 @@
 // `swap` call) and has no oracle, so its XLM/USDC rate drifts away from the
 // market until someone trades it back. Each run:
 //
-//   1. reads the vault's pools, the bot's balances, and the SDEX price of
-//      XLM in USDC (Horizon path quotes, which see the order book and AMMs);
+//   1. reads the vault's pools, the bot's balances, and the SDEX's XLM/USDC
+//      order book;
 //   2. sizes the vault trade that earns the most once it is bought back on
-//      the SDEX, with the exact port of the contract math (vaultMath.ts);
+//      the SDEX, offer by offer, with the exact port of the contract math
+//      (vaultMath.ts);
 //   3. if that clears the profit floor after the fees the simulation asks
 //      for, buys the asset back on the SDEX FIRST (a path payment that must
 //      return more than the vault leg will sell), and only then swaps in the
@@ -175,6 +176,8 @@ const other = (side: Side): Side => (side === "XLM" ? "USDC" : "XLM");
 
 /** Smallest trades considered: dust isn't worth a transaction. */
 const MIN_IN: Record<Side, bigint> = { XLM: 10_000_000n, USDC: 1_500_000n };
+/** Offers read on each side of the order book: at 50, some 100,000 USDC and 800,000 XLM on Dec 22, 2026. */
+const BOOK_DEPTH = 50;
 /** Reference sizes for the SDEX price. */
 const REF_IN: Record<Side, bigint> = { XLM: 100_000_000n, USDC: 15_000_000n };
 /** What is left of a trade after two hops at the vault's 1% fee floor: no trade keeps more. */
@@ -268,10 +271,54 @@ export function maximize(f: (x: bigint) => bigint, lo: bigint, hi: bigint): { x:
   return best;
 }
 
-/** The SDEX, as USDC per XLM: what selling XLM gets (bid) and what buying it costs (ask). */
+/** Where XLM trades against USDC. */
 export interface Market {
+  /** USDC per XLM: what selling XLM gets (bid) and what buying it costs (ask). */
   bid: number;
   ask: number;
+  /** What it pays for `amount` of `sell`, where more than the two prices is known; null for more than it holds. */
+  pays?: (sell: Side, amount: bigint) => bigint | null;
+}
+
+/** An offer on the order book as its taker sees it: it pays `num / den` for each unit, up to what it holds. */
+interface Offer {
+  num: bigint;
+  den: bigint;
+  holds: bigint;
+}
+
+/** The SDEX's XLM/USDC order book, by the asset sold into it; the best offers come first. */
+export type OrderBook = Record<Side, Offer[]>;
+
+/** One side of Horizon's `/order_book` answer for XLM priced in USDC: bids hold USDC, asks hold XLM. */
+type OfferAnswer = { price_r: { n: number | string; d: number | string }; amount: string }[];
+
+export function bookOf(answer: { bids: OfferAnswer; asks: OfferAnswer }): OrderBook {
+  return {
+    XLM: answer.bids.map(({ price_r: { n, d }, amount }) => ({ num: BigInt(n), den: BigInt(d), holds: raw(amount) })),
+    USDC: answer.asks.map(({ price_r: { n, d }, amount }) => ({ num: BigInt(d), den: BigInt(n), holds: raw(amount) })),
+  };
+}
+
+/** What the order book pays for `amount` of `sell`, taking offers from the best down; null for more than it holds. */
+export function bookPays(book: OrderBook, sell: Side, amount: bigint): bigint | null {
+  let left = amount;
+  let out = 0n;
+  for (const { num, den, holds } of book[sell]) {
+    const takesAll = (holds * den + num - 1n) / num;
+    if (left <= takesAll) return out + minBig(holds, (left * num) / den);
+    out += holds;
+    left -= takesAll;
+  }
+  return null;
+}
+
+/** The order book as a market: its prices at the reference sizes, and its offers. Null without offers on both sides. */
+function marketOf(book: OrderBook): Market | null {
+  const forXlm = bookPays(book, "XLM", REF_IN.XLM);
+  const forUsdc = bookPays(book, "USDC", REF_IN.USDC);
+  if (!forXlm || !forUsdc) return null;
+  return { bid: Number(forXlm) / Number(REF_IN.XLM), ask: Number(REF_IN.USDC) / Number(forUsdc), pays: (sell, amount) => bookPays(book, sell, amount) };
 }
 
 export interface TradePlan {
@@ -283,7 +330,7 @@ export interface TradePlan {
   vaultOut: bigint;
   /** What the SDEX leg spends of the bought asset: vaultOut less the tolerance. */
   hedgeIn: bigint;
-  /** What that buys back of the sold asset at the market's rate. */
+  /** What the market pays for that, in the sold asset. */
   hedgeOut: bigint;
   /** hedgeOut less amountIn, in the sold asset. */
   profit: bigint;
@@ -344,7 +391,8 @@ export function planTrade(input: PlanInput): TradePlan | null {
         throw err;
       }
     };
-    const { x, value } = maximize((a) => BigInt(Math.floor(Number(pays(a)) * backRate)) - a, MIN_IN[sell], maxIn);
+    const back = (bought: bigint): bigint => (market.pays ? market.pays(buy, bought) ?? 0n : BigInt(Math.floor(Number(bought) * backRate)));
+    const { x, value } = maximize((a) => back(pays(a)) - a, MIN_IN[sell], maxIn);
     if (value <= 0n) continue;
     const vaultOut = pays(x);
     // The least the vault pays while its leg can land. A dislocation left by a trade the other way
@@ -353,7 +401,7 @@ export function planTrade(input: PlanInput): TradePlan | null {
     const sure = minBig(vaultOut, pays(x, now + BigInt(VAULT_VALID_S + CLOCK_SLACK_S)));
     const hedgeIn = sure - (sure * VAULT_TOLERANCE_BPS + 9_999n) / 10_000n;
     if (hedgeIn <= 0n) continue;
-    const hedgeOut = BigInt(Math.floor(Number(hedgeIn) * backRate));
+    const hedgeOut = back(hedgeIn);
     const plan: TradePlan = {
       sell,
       buy,
@@ -593,32 +641,19 @@ const horizonAsset = (prefix: string, a: StellarSdk.Asset) =>
     ? `${prefix}_asset_type=native`
     : `${prefix}_asset_type=credit_alphanum4&${prefix}_asset_code=${a.getCode()}&${prefix}_asset_issuer=${a.getIssuer()}`;
 
-interface Route {
-  out: bigint;
-  path: StellarSdk.Asset[];
-}
-
-/** Best SDEX route selling `amount` of `sell` for the other asset (order book and AMMs), or null. */
-async function sdexQuote(net: Net, sell: Side, amount: bigint): Promise<Route | null> {
-  const buy = net.asset[other(sell)];
-  const dest = buy.isNative() ? "native" : `${buy.getCode()}:${buy.getIssuer()}`;
-  const { status, body } = await horizonGet<{ _embedded: { records: { destination_amount: string; path: { asset_type: string; asset_code?: string; asset_issuer?: string }[] }[] } }>(
+/**
+ * The SDEX's own XLM/USDC offers. Horizon's path finder is left out on purpose: its better routes
+ * through a third asset were mostly gone, or never there, when the leg landed (11 of 47 failed, against
+ * 3 of 261 direct ones), the ones that landed got no better price, and it lists five routes at most, so
+ * they can crowd the direct one out.
+ */
+async function readBook(net: Net): Promise<OrderBook> {
+  const { status, body } = await horizonGet<{ bids: OfferAnswer; asks: OfferAnswer }>(
     net,
-    `/paths/strict-send?${horizonAsset("source", net.asset[sell])}&source_amount=${fmt(amount)}&destination_assets=${encodeURIComponent(dest)}`
+    `/order_book?${horizonAsset("selling", net.asset.XLM)}&${horizonAsset("buying", net.asset.USDC)}&limit=${BOOK_DEPTH}`
   );
-  if (!body) throw new Error(`horizon ${status} quoting the SDEX`);
-  const records = body._embedded.records;
-  let best: Route | null = null;
-  for (const r of records) {
-    const out = raw(r.destination_amount);
-    if (!best || out > best.out) {
-      best = {
-        out,
-        path: r.path.map((p) => (p.asset_type === "native" ? StellarSdk.Asset.native() : new StellarSdk.Asset(p.asset_code!, p.asset_issuer!))),
-      };
-    }
-  }
-  return best;
+  if (!body) throw new Error(`horizon ${status} reading the SDEX's order book`);
+  return bookOf(body);
 }
 
 // ─── Transactions ────────────────────────────────────────────────────────────
@@ -714,8 +749,8 @@ async function submit(net: Net, tx: StellarSdk.Transaction): Promise<Sent> {
 const legOf = ({ returnValue: _r, result: _x, ...leg }: Sent): Leg => leg;
 const outcome = (leg: Leg) => `${leg.status.toLowerCase()}${leg.code ? `: ${leg.code}` : ""}`;
 
-/** An SDEX conversion back to ourselves: path payment strict send. */
-function sdexTx(net: Net, source: StellarSdk.Account, sell: Side, amount: bigint, minOut: bigint, path: StellarSdk.Asset[]): StellarSdk.Transaction {
+/** An SDEX conversion back to ourselves, straight from one asset to the other: path payment strict send. */
+function sdexTx(net: Net, source: StellarSdk.Account, sell: Side, amount: bigint, minOut: bigint): StellarSdk.Transaction {
   return new StellarSdk.TransactionBuilder(source, txOptions(net, CLASSIC_BID, HEDGE_VALID_S))
     .addOperation(
       StellarSdk.Operation.pathPaymentStrictSend({
@@ -724,7 +759,7 @@ function sdexTx(net: Net, source: StellarSdk.Account, sell: Side, amount: bigint
         destination: net.cfg.address,
         destAsset: net.asset[other(sell)],
         destMin: fmt(minOut),
-        path,
+        path: [],
       })
     )
     .build();
@@ -778,11 +813,9 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     if (cfg.live && (!cfg.keypair || cfg.keypair.publicKey() !== cfg.address)) {
       throw new Error("live mode needs the bot account's own key");
     }
-    const [vault, account, xlmToUsdc, usdcToXlm] = await Promise.all([readVault(net), readAccount(net), sdexQuote(net, "XLM", REF_IN.XLM), sdexQuote(net, "USDC", REF_IN.USDC)]);
-    if (!xlmToUsdc || !usdcToXlm) throw new Error("the SDEX has no XLM/USDC route");
-
-    // SDEX: USDC per XLM selling XLM (bid) and buying it (ask).
-    const market: Market = { bid: Number(xlmToUsdc.out) / Number(REF_IN.XLM), ask: Number(REF_IN.USDC) / Number(usdcToXlm.out) };
+    const [vault, account, book] = await Promise.all([readVault(net), readAccount(net), readBook(net)]);
+    const market = marketOf(book);
+    if (!market) throw new Error("the SDEX has no XLM/USDC offers on one side");
     const xlmPool = vault.pools.find((p) => p.asset === net.sac.XLM);
     const usdcPool = vault.pools.find((p) => p.asset === net.sac.USDC);
     if (!xlmPool || !usdcPool) throw new Error("the vault doesn't list both XLM and USDC");
@@ -832,12 +865,7 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
       return await maybeRebalance(net, account, market, report);
     }
 
-    // The buy-back at the exact size, and the vault leg simulated, before anything is sent.
-    const quote = await sdexQuote(net, plan.buy, plan.hedgeIn);
-    if (!quote) {
-      report.reason = "the SDEX has no route at this size";
-      return report;
-    }
+    // The vault leg is simulated before anything is sent.
     const prepared = await vaultSwapTx(net, accountAt(net, account, 1n), plan.sell, plan.amountIn, plan.hedgeIn);
     if (!prepared) {
       report.reason = "the vault moved while the trade was being planned";
@@ -847,24 +875,24 @@ export async function runOnce(cfg: ArbConfig): Promise<ArbReport> {
     const xlmPerBought = plan.sell === "XLM" ? 1 / market.ask : 1;
     const feeStroops = prepared.resourceFee + USUAL_INCLUSION;
     const feeXlm = toNum(feeStroops);
-    const profitXlm = toNum(quote.out - plan.amountIn) * xlmPerSold + toNum(prepared.simulatedOut - plan.hedgeIn) * xlmPerBought - feeXlm;
+    const profitXlm = toNum(plan.hedgeOut - plan.amountIn) * xlmPerSold + toNum(prepared.simulatedOut - plan.hedgeIn) * xlmPerBought - feeXlm;
     if (profitXlm < floorOf(plan)) {
       report.reason = underFloor(profitXlm, plan);
       return report;
     }
     // The SDEX leg must return what the vault leg sells plus the fees, whatever the market does meanwhile.
     const feeInSold = plan.sell === "XLM" ? feeStroops : BigInt(Math.ceil(Number(feeStroops) * market.bid));
-    const hedgeMin = maxBig((quote.out * (10_000n - HEDGE_SLIPPAGE_BPS)) / 10_000n, plan.amountIn + feeInSold);
-    const hedge = sdexTx(net, accountAt(net, account, 0n), plan.buy, plan.hedgeIn, hedgeMin, quote.path);
+    const hedgeMin = maxBig((plan.hedgeOut * (10_000n - HEDGE_SLIPPAGE_BPS)) / 10_000n, plan.amountIn + feeInSold);
+    const hedge = sdexTx(net, accountAt(net, account, 0n), plan.buy, plan.hedgeIn, hedgeMin);
     report.plan = {
       sell: plan.sell,
       buy: plan.buy,
       amountIn: fmt(plan.amountIn),
       vaultOut: fmt(prepared.simulatedOut),
       hedgeIn: fmt(plan.hedgeIn),
-      hedgeOut: fmt(quote.out),
+      hedgeOut: fmt(plan.hedgeOut),
       hedgeMin: fmt(hedgeMin),
-      profit: fmt(quote.out - plan.amountIn),
+      profit: fmt(plan.profit),
       profitXlm: Number(profitXlm.toFixed(7)),
       feeXlm,
     };
@@ -950,16 +978,16 @@ async function maybeRebalance(net: Net, account: AccountView, market: Market, re
   const note = (text: string) => {
     report.reason = report.reason ? `${report.reason}; ${text}` : text;
   };
-  const quote = await sdexQuote(net, move.sell, move.amount);
-  // The going price for this direction, from the small reference quotes.
+  const out = market.pays?.(move.sell, move.amount) ?? null;
+  // The going price for this direction, at the small reference size.
   const going = move.sell === "XLM" ? market.bid : 1 / market.ask;
-  if (!quote || Number(quote.out) < Number(move.amount) * going * (1 - REBALANCE_MAX_COST)) {
-    note(`not rebalancing ${fmt(move.amount)} ${move.sell}: the SDEX ${quote ? "pays more than 1% under the going price at that size" : "has no route"}`);
+  if (!out || Number(out) < Number(move.amount) * going * (1 - REBALANCE_MAX_COST)) {
+    note(`not rebalancing ${fmt(move.amount)} ${move.sell}: the SDEX ${out ? "pays more than 1% under the going price at that size" : "holds less than that"}`);
     return report;
   }
   note(`rebalancing ${fmt(move.amount)} ${move.sell} to ${move.buy}`);
   if (!net.cfg.live) return report;
-  const tx = sdexTx(net, accountAt(net, account, 0n), move.sell, move.amount, (quote.out * 995n) / 1000n, quote.path);
+  const tx = sdexTx(net, accountAt(net, account, 0n), move.sell, move.amount, (out * 995n) / 1000n);
   tx.sign(net.cfg.keypair!);
   const leg = await submit(net, tx);
   report.hedgeLeg = legOf(leg);

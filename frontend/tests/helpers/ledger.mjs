@@ -1,6 +1,6 @@
 // A simulated Stellar network for the arbitrage bot's tests: Horizon and
 // Soroban RPC behind `fetch`, backed by the vault's exact math
-// (app/lib/vaultMath.ts), a two-sided SDEX price and account balances.
+// (app/lib/vaultMath.ts), an SDEX order book and account balances.
 //
 // It applies the transactions the bot really builds, decoded from their XDR,
 // with the checks the network makes: the source's signature, the sequence
@@ -70,11 +70,11 @@ function sorobanMeta(returnValue) {
 }
 
 /**
- * @param {{ bid: number, ask: number, pools?: typeof MAINNET_POOLS, time?: number, resourceFee?: bigint }} options
- *   `bid` / `ask`: USDC per XLM on the SDEX when selling / buying XLM.
+ * @param {{ bid?: number, ask?: number, bids?: [number, number][], asks?: [number, number][], pools?: typeof MAINNET_POOLS, time?: number, resourceFee?: bigint }} options
+ *   `bid` / `ask`: USDC per XLM on the SDEX when selling / buying XLM; or `bids` / `asks`, its offers (see `sdex`).
  *   `resourceFee`: what a vault swap's simulation asks for, in stroops (0.0021452 XLM, as on mainnet).
  */
-export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_000, resourceFee: RESOURCE_FEE = 21_452n }) {
+export function makeLedger({ bid, ask, bids, asks, pools = MAINNET_POOLS, time = 1_794_420_000, resourceFee: RESOURCE_FEE = 21_452n }) {
   const accounts = new Map();
   const transactions = new Map();
   let pending = [];
@@ -82,8 +82,9 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
 
   const ledger = {
     time,
-    /** The SDEX: set to null for "no route". */
-    sdex: { bid, ask },
+    /** The SDEX's order book: one price each way without end (`bid` / `ask`), or its offers, best
+     *  first, as [price, XLM] (`bids` / `asks`). null: no offers at all. */
+    sdex: bids || asks ? { bid, ask, ...(bids && { bids }), ...(asks && { asks }) } : { bid, ask },
     pools: pools.map((p) => ({ ...p, updated: BigInt(Math.floor(time)) })),
     /** Every HTTP request the bot made: "horizon /accounts", "rpc sendTransaction" ("rpc2 ..." to the backup), ... */
     calls: [],
@@ -128,9 +129,16 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
       ledger.pools = r.pools;
       return r.amountOut;
     },
+    /** What the order book pays for `amount`, offer by offer; null for more than it holds. */
     sdexOut(sellNative, amount) {
-      if (!ledger.sdex) return null;
-      return sellNative ? BigInt(Math.floor(Number(amount) * ledger.sdex.bid)) : BigInt(Math.floor(Number(amount) / ledger.sdex.ask));
+      let [left, out] = [amount, 0n];
+      for (const { n, xlm, usdc } of offers(sellNative)) {
+        const [holds, asksFor] = sellNative ? [usdc, xlm] : [xlm, usdc];
+        if (left <= asksFor) return out + (sellNative ? (left * n) / UNIT : (left * UNIT) / n);
+        out += holds;
+        left -= asksFor;
+      }
+      return null;
     },
     io: {
       fetch: (input, init) => handle(String(input), init),
@@ -140,6 +148,17 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
       now: () => Math.floor(ledger.time * 1000),
     },
   };
+
+  /** One side of the order book: price `n` (USDC per XLM, 7 decimals) and what each offer comes to in both assets. */
+  function offers(sellNative) {
+    if (!ledger.sdex) return [];
+    const { bids = [[ledger.sdex.bid, 1e6]], asks = [[ledger.sdex.ask, 1e6]] } = ledger.sdex;
+    return (sellNative ? bids : asks).map(([price, amount]) => {
+      const n = BigInt(Math.round(price * 1e7));
+      const xlm = BigInt(Math.round(amount * 1e7));
+      return { n, xlm, usdc: (xlm * n) / UNIT };
+    });
+  }
 
   const head = () => ({ latestLedger: ledgerSeq, latestLedgerCloseTime: String(Math.floor(ledger.time)), oldestLedger: ledgerSeq - 120_960, oldestLedgerCloseTime: String(Math.floor(ledger.time) - 604_800) });
 
@@ -400,14 +419,15 @@ export function makeLedger({ bid, ask, pools = MAINNET_POOLS, time = 1_794_420_0
         ],
       });
     }
-    if (path === "/paths/strict-send") {
-      const q = url.searchParams;
-      const sellNative = q.get("source_asset_type") === "native";
-      const amount = units(q.get("source_amount"));
-      const out = ledger.sdexOut(sellNative, amount);
-      const side = (prefix, native) => (native ? { [`${prefix}_asset_type`]: "native" } : { [`${prefix}_asset_type`]: "credit_alphanum4", [`${prefix}_asset_code`]: "USDC", [`${prefix}_asset_issuer`]: USDC_ISSUER });
-      const records = out === null || out <= 0n ? [] : [{ ...side("source", sellNative), source_amount: decimal(amount), ...side("destination", !sellNative), destination_amount: decimal(out), path: [] }];
-      return json({ _embedded: { records } });
+    if (path === "/order_book") {
+      const q = Object.fromEntries(url.searchParams);
+      const usdc = { asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: USDC_ISSUER };
+      if (q.selling_asset_type !== "native" || Object.entries(usdc).some(([key, value]) => q[`buying_${key}`] !== value)) return json({ status: 400 }, 400);
+      const side = (sellNative) =>
+        offers(sellNative)
+          .slice(0, Number(q.limit ?? 20))
+          .map((o) => ({ price_r: { n: Number(o.n), d: 10_000_000 }, price: decimal(o.n), amount: decimal(sellNative ? o.usdc : o.xlm) }));
+      return json({ bids: side(true), asks: side(false), base: { asset_type: "native" }, counter: usdc });
     }
     return json({ status: 404 }, 404);
   }

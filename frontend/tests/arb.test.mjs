@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { mock, test } from "node:test";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { swap } from "../app/lib/vaultMath.ts";
-import { pathPaymentReceived, planTrade, returnValueOf, runOnce } from "../functions/_lib/arb.ts";
+import { bookOf, bookPays, pathPaymentReceived, planTrade, returnValueOf, runOnce } from "../functions/_lib/arb.ts";
 import { BACKUP_RPC, botConfig, HITZ, MAINNET_POOLS, makeLedger, units, USDC_SAC, XLM_SAC } from "./helpers/ledger.mjs";
 
 const POOLS = MAINNET_POOLS.map((p) => ({ ...p, updated: 0n }));
@@ -116,6 +116,57 @@ test("a trade never exceeds the cap", () => {
   // The SDEX a third lower: the uncapped best trade is 668 XLM.
   const p = plan({ market: { bid: 0.0999, ask: 0.1 }, maxTradeXlm: 20 });
   assert.ok(xlm(p.amountIn) > 19.9 && p.amountIn <= units("20"), `sized ${xlm(p.amountIn)} XLM`);
+});
+
+// ─── The SDEX's order book ───────────────────────────────────────────────────
+
+test("walking a real order book gives what the network says the direct route pays, at every size", () => {
+  // Horizon's book and its path finder's answers for the same ledger, Dec 22, 2026: 1 to 60,000 XLM and
+  // 0.15 to 7,000 USDC, through as many as 13 offers and one of 0.0007 USDC.
+  const { book, direct } = JSON.parse(readFileSync(new URL("./fixtures/arb-order-book.json", import.meta.url), "utf8"));
+  const parsed = bookOf(book);
+  assert.equal(direct.length, 12);
+  for (const { sell, amount, received } of direct) {
+    const [sold, got] = [units(amount), units(received)];
+    // To the stroop at the sizes the bot trades; past that, the network's rounding between offers comes
+    // to a stroop or two of what is sold.
+    if (sold <= units(sell === "XLM" ? "160" : "40")) assert.equal(bookPays(parsed, sell, sold), got, `${amount} ${sell}`);
+    assert.ok(bookPays(parsed, sell, sold - 2n) <= got && got <= bookPays(parsed, sell, sold + 2n), `${amount} ${sell}: ${bookPays(parsed, sell, sold)}, the network says ${got}`);
+  }
+  // More than the offers listed: no price, rather than a wrong one.
+  assert.equal(bookPays(parsed, "XLM", units("9000000")), null);
+  assert.equal(bookPays(parsed, "USDC", units("900000")), null);
+});
+
+test("the market leg goes straight from one asset to the other, at what the order book pays for its size", async () => {
+  // Nov 16 to Dec 22, 2026: 11 of the 47 legs that took a detour through a third asset failed, 3 of the
+  // 261 direct ones did. The path finder's better detours were mostly gone, or never there.
+  const { ledger, run } = world({ sdex: { ...SDEX, asks: [[0.150481, 8], [0.1507, 5], [0.1509, 1e6]] } });
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  const [hedge] = ledger.submitted;
+  assert.deepEqual(hedge.op.path, []);
+  assert.ok(units(hedge.op.sendAmount) > units("1.96"), "past the two best offers");
+  assert.equal(units(report.plan.hedgeOut), ledger.sdexOut(false, units(hedge.op.sendAmount)));
+  assert.equal(hedge.received, units(report.plan.hedgeOut), "nothing moved: the leg gets its quote to the last stroop");
+});
+
+test("a trade is sized to the offers worth taking", async () => {
+  // Five XLM at the going price, then nothing for 4% more: the first offers are worth a trade, the rest isn't.
+  const sdex = { ...SDEX, asks: [[0.150481, 5], [0.1565, 1e6]] };
+  const { ledger, run } = world({ sdex });
+  const report = await run();
+  assert.equal(report.action, "trade", report.error ?? report.reason);
+  // Brute force, a hundredth of an XLM at a time, over the vault's math and the offers.
+  let best = 0;
+  for (let x = 1; x <= 30; x += 0.01) {
+    const sold = BigInt(Math.round(x * 1e7));
+    const bought = vaultPays(XLM_SAC, USDC_SAC, sold);
+    const spent = bought - (bought * 2n + 9_999n) / 10_000n;
+    best = Math.max(best, xlm(ledger.sdexOut(false, spent) - sold) + xlm(bought - spent) / SDEX.ask);
+  }
+  const planned = report.plan.profitXlm + report.plan.feeXlm;
+  assert.ok(best > 0.1 && planned > best - 0.0005, `planned ${planned} XLM before fees, the best is ${best}`);
 });
 
 // ─── A round trip ────────────────────────────────────────────────────────────
@@ -370,7 +421,7 @@ test("rate-limited RPC and Horizon calls are asked again, and the round trip fin
   const report = await run();
   assert.equal(report.action, "trade", report.error ?? report.reason);
   assert.deepEqual(ledger.submitted.map((e) => e.status), ["SUCCESS", "SUCCESS"]);
-  for (const call of ["rpc simulateTransaction", "rpc sendTransaction", "rpc getTransaction", "horizon /accounts", "horizon /paths/strict-send"]) {
+  for (const call of ["rpc simulateTransaction", "rpc sendTransaction", "rpc getTransaction", "horizon /accounts", "horizon /order_book"]) {
     assert.ok(refused.has(call), `${call} was never refused`);
   }
 });
@@ -613,13 +664,15 @@ test("an account that doesn't exist is an error that names it", async () => {
   assert.ok(report.error.includes(address));
 });
 
-test("with no route on the SDEX, nothing is sent", async () => {
-  const { ledger, run } = world();
-  ledger.sdex = null;
-  const report = await run();
-  assert.equal(report.action, "error");
-  assert.match(report.error, /route/);
-  assert.deepEqual(sent(ledger), []);
+test("with no offers on one side of the SDEX, nothing is sent", async () => {
+  for (const sdex of [null, { ...SDEX, bids: [] }, { ...SDEX, asks: [] }]) {
+    const { ledger, run } = world();
+    ledger.sdex = sdex;
+    const report = await run();
+    assert.equal(report.action, "error");
+    assert.match(report.error, /no XLM\/USDC offers/);
+    assert.deepEqual(sent(ledger), []);
+  }
 });
 
 // ─── The USDC trustline ──────────────────────────────────────────────────────
@@ -677,15 +730,10 @@ test("a balanced account is left alone", async () => {
 });
 
 test("a rebalance at a price more than 1% under the going one is refused", async () => {
-  const sdex = { bid: 0.1595, ask: 0.1597 };
+  // A thin book: past the first 100 XLM it sells 3% lower.
+  const sdex = { bids: [[0.1595, 100], [0.1547, 1e6]], ask: 0.1597 };
   const { ledger, address, run } = world({ sdex, funds: { xlm: "1000", usdc: "1" } });
   const before = ledger.account(address);
-  // A thin book: anything over 100 XLM sells 3% lower.
-  const quote = ledger.sdexOut;
-  ledger.sdexOut = (sellNative, amount) => {
-    const out = quote(sellNative, amount);
-    return sellNative && amount > units("100") ? (out * 97n) / 100n : out;
-  };
   const report = await run();
   assert.equal(report.action, "none");
   assert.match(report.reason, /rebalanc/);
