@@ -66,9 +66,10 @@ Arbitrage bot cron (its log, `arb_runs`) ─────────────
   upgrade events), the Sovereign Vault (its pools at the start and end of
   the month, seeds, deposits, swaps and the fees they left, recovered
   exactly from the reserve points by `frontend/scripts/report-vault.mjs`)
-  and the arbitrage bot's round trips. Each HITZ transfer to or from the
-  vault is matched to the vault event behind it (same ledger time, same
-  amount), so a purchase, a sale, a deposit and a sacrifice read apart.
+  and the arbitrage bot's round trips, less what its failed legs cost. Each
+  HITZ transfer to or from the vault is matched to the vault event behind it
+  (same ledger time, same amount), so a purchase, a sale, a deposit and a
+  sacrifice read apart.
   Against a deployment without the vault or bot routes, those sections are
   left out with a note.
 
