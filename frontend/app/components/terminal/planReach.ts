@@ -1,6 +1,6 @@
 /**
- * Which plan reaches further back than the viewer's, read from the plan table (GET /api/terminal/plans,
- * functions/_lib/terminal/plans.ts), so the panels' plan notes never name a plan the table doesn't.
+ * What the viewer's plan opens, which plan opens the rest, and which reaches further back, read from the plan table
+ * (GET /api/terminal/plans, functions/_lib/terminal/plans.ts), so the panels never name a plan the table doesn't.
  *
  * Pure and erasable TypeScript, run in Node by tests/terminal-plan-reach.test.mjs. House style: no em-dashes.
  */
@@ -12,6 +12,21 @@ export interface PlanReach {
   intraday_days: number | null;
   daily_days: number | null;
 }
+
+/** What a plan opens. A subset of PublicPlan. */
+export interface PlanDatasets {
+  id: string;
+  name: string;
+  datasets: readonly string[];
+}
+
+/** Whether a plan opens a dataset; null when the plan or the table is not known, and only the server can say. */
+export function planOpens(plans: readonly PlanDatasets[] | null, plan: string | null, dataset: string): boolean | null {
+  return plans?.find((p) => p.id === plan)?.datasets.includes(dataset) ?? null;
+}
+
+/** The first plan, cheapest first, that opens a dataset. */
+export const opensWith = (plans: readonly PlanDatasets[] | null, dataset: string): string | null => plans?.find((p) => p.datasets.includes(dataset))?.name ?? null;
 
 const reach = (days: number | null) => (days === null ? Infinity : days);
 

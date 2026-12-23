@@ -1,9 +1,11 @@
 /**
- * The geometry of the stacked daily charts (TimePanes.tsx): one row of days, several panes under each other, each
- * with its own scale. A series has one value per day, null where nothing was recorded.
+ * The geometry and the numbers of the stacked daily charts (TimePanes.tsx): one row of days, several panes under each
+ * other, each with its own scale. A series has one value per day, null where nothing was recorded.
  *
  * Pure and erasable TypeScript, run in Node by tests/terminal-leverage.test.mjs. House style: no em-dashes.
  */
+import { niceTicks } from "../chartTime.ts";
+import { pct, usd } from "./format.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -20,6 +22,8 @@ export interface Pane {
   series: PaneSeries[];
   /** Dollars, or a yearly rate as a share. */
   unit: "usd" | "rate";
+  /** Days on which something joined the lines, as indexes, each with its words: a step there is not a change. */
+  marks?: { at: number; text: string }[];
 }
 
 /** Every UTC day from `first` to `last`, both ISO days. */
@@ -55,5 +59,21 @@ export function paneDomain(series: readonly (readonly (number | null)[])[]): [nu
   return [lo < 0 ? lo - air : 0, hi > 0 ? hi + air : 0];
 }
 
+/** Round labels on a pane's scale, about `count` of them and never one alone, which would say nothing of the scale. */
+export function paneTicks([lo, hi]: readonly [number, number], count: number): number[] {
+  const ticks = niceTicks(lo, hi, count);
+  // Four steps always leave two labels, so the search ends there.
+  return ticks.length > 1 || count >= 4 ? ticks.map((v) => v || 0) : paneTicks([lo, hi], count + 1);
+}
+
 /** The day at `x` on a plot `width` wide with `n` days, the first at its left edge and the last at its right. */
 export const indexAt = (x: number, width: number, n: number): number => (n < 2 ? 0 : Math.min(n - 1, Math.max(0, Math.round((x / width) * (n - 1)))));
+
+/** The last day with a value: what a chart reads at rest. */
+export const lastKnown = (values: readonly (number | null)[]): number => Math.max(0, values.findLastIndex((v) => v !== null));
+
+/** A value in words. */
+export const paneValue = (v: number | null, unit: Pane["unit"]): string => (v === null ? "n/a" : unit === "rate" ? pct(v * 100, 1, false) : v ? usd(v) : "$0");
+
+/** A label on a pane's own axis: a decimal only where the step needs one. */
+export const tickText = (v: number, unit: Pane["unit"]): string => (unit === "rate" ? `${Number((v * 100).toFixed(1))}%` : v ? usd(v).replace(/\.0+(?=[kMB]?$)/, "") : "$0");

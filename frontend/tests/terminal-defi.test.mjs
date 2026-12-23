@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comparableTotals, joinedLate, joinedText } from "../app/components/terminal/defiSeries.ts";
+import { comparableTotals, heldView, joinedLate, joinedText } from "../app/components/terminal/defiSeries.ts";
 
 const row = (day, protocol, held_usd) => ({ day, protocol, held_usd });
 const at = (day) => Date.parse(`${day}T00:00:00Z`) / 1000;
@@ -57,6 +57,13 @@ test("days on which a listed protocol was short of a pool are left out, and name
   assert.equal(comparableTotals([row("2026-12-10", "aquarius-stellar", 5)], [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-22" }]).short, null);
   assert.deepEqual(comparableTotals(rows).points.length, 4);
   assert.equal(comparableTotals(rows, undefined).short, null);
+});
+
+test("the chart breaks where days are left out, and never draws a line across them", () => {
+  const view = heldView([[at("2026-12-08"), 99], [at("2026-12-09"), 100], [at("2026-12-12"), 95]]);
+  assert.deepEqual(view.days, ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]);
+  assert.deepEqual(view.panes.map((p) => [p.unit, p.series.map((s) => [s.name, s.values])]), [["usd", [["Held", [99, 100, null, null, 95]]]]]);
+  assert.deepEqual(heldView([]), { days: [], panes: [] });
 });
 
 // ─── Protocols that joined the map lately ────────────────────────────────────

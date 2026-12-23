@@ -9,6 +9,7 @@
  * Pure and erasable TypeScript, run in Node by tests/terminal-defi.test.mjs. House style: no em-dashes.
  */
 import { dayYear, listed, usd } from "./format.ts";
+import { denseDays, type Pane } from "./timePanes.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -24,6 +25,11 @@ export interface ShortDays {
   protocol: string;
   from: string;
   to: string;
+}
+
+export interface DefiAnswer {
+  rows: (DefiDayRow & { name: string; borrowed_usd: number | null })[];
+  incomplete?: (ShortDays & { name: string })[];
 }
 
 /** A protocol the line leaves out, its first day in the window, and what it holds on the latest. */
@@ -84,4 +90,13 @@ export function comparableTotals(rows: DefiDayRow[], incomplete: ShortDays[] = [
     points: kept.map((day): [number, number] => [Date.parse(`${day}T00:00:00Z`) / 1000, days.get(day)!.usd]),
     from: first !== undefined && all.some((day) => day < first) ? first : null,
   };
+}
+
+/** The line as a chart (TimePanes.tsx): a day left out is a gap in it. */
+export function heldView(points: readonly [number, number][]): { days: string[]; panes: Pane[] } {
+  if (!points.length) return { days: [], panes: [] };
+  const known = points.map(([t, v]): [string, number] => [new Date(t * 1000).toISOString().slice(0, 10), v]);
+  const at = new Map(known);
+  const days = denseDays(known[0][0], known[known.length - 1][0]);
+  return { days, panes: [{ unit: "usd", series: [{ name: "Held", color: "var(--accent)", values: days.map((d) => at.get(d) ?? null) }] }] };
 }

@@ -191,6 +191,20 @@ export function lenderGroups(list: Lender[]): LenderGroup[] {
   return [...groups.values()].sort((a, b) => b.borrowedUsd - a.borrowedUsd);
 }
 
+/** An opened pool's assets that somebody uses, and how many others it lists: nothing borrowed, and no price or under a
+ *  dollar supplied. */
+export function splitAssets(assets: LenderAsset[]): { main: LenderAsset[]; idle: number } {
+  const main = assets.filter((a) => a.borrowed > 0 || (a.suppliedUsd ?? 0) >= 1);
+  return main.length ? { main, idle: assets.length - main.length } : { main: assets, idle: 0 };
+}
+
+/** What most of a pool's supply or debt is in, and how many other assets it has: "698.6M XLM +2". */
+export function poolHolds(l: Lender, side: "supplied" | "borrowed"): string {
+  const dollars = side === "supplied" ? "suppliedUsd" : "borrowedUsd";
+  const held = l.assets.filter((a) => a[side] > 0).sort((a, b) => down(a[dollars], b[dollars]));
+  return held.length ? `${units(held[0][side])} ${held[0].symbol}${held.length > 1 ? ` +${held.length - 1}` : ""}` : "";
+}
+
 /** All pools together. */
 export function lenderTotals(list: Lender[]): { suppliedUsd: number; borrowedUsd: number; used: number | null } {
   const suppliedUsd = total(list.map((l) => l.suppliedUsd)) ?? 0;
@@ -215,10 +229,11 @@ const isoDay = (t: number): string => new Date(t).toISOString().slice(0, 10);
 
 /** One pool by day, in dollars: supplied and borrowed, and under them the borrow rate of the asset most of its debt
  *  is in. */
-export function poolHistory(rows: ReserveRow[]): { days: string[]; panes: Pane[] } {
-  if (!rows.length) return { days: [], panes: [] };
+export function poolHistory(rows: ReserveRow[], pool: string): { days: string[]; panes: Pane[] } {
+  const its = rows.filter((r) => r.pool === pool);
+  if (!its.length) return { days: [], panes: [] };
   const byDay = new Map<string, ReserveRow[]>();
-  for (const r of rows) byDay.set(isoDay(r.t), [...(byDay.get(isoDay(r.t)) ?? []), r]);
+  for (const r of its) byDay.set(isoDay(r.t), [...(byDay.get(isoDay(r.t)) ?? []), r]);
   const read = [...byDay.keys()].sort();
   const last = read[read.length - 1];
   const days = denseDays(read[0], last);
@@ -346,6 +361,14 @@ export interface LiquidationTotal {
   repaid_usd: number;
 }
 
+/** A data worker from before the list existed sends only raw auction events. */
+export interface LiquidationsAnswer {
+  liquidations?: Liquidation[];
+  totals?: LiquidationTotal[];
+  /** The months still being loaded. */
+  loading?: { from: number; to: number } | null;
+}
+
 /** Lenders without an auction: whoever repays the loan takes its collateral in the same transaction. */
 const AT_ONCE: ReadonlySet<string | undefined> = new Set(["templar-lending", "xoxno-lending"]);
 
@@ -406,21 +429,32 @@ export interface BorrowerRow {
 /** A side left at zero dollars because nothing in it had a price is unknown, not zero. */
 export const pricedRows = <R extends BorrowerRow>(rows: R[]): R[] => rows.map((r) => (r.unpriced ? { ...r, collateral_usd: r.collateral_usd || null, debt_usd: r.debt_usd || null } : r));
 
-/** How far XLM must move to liquidate the account: 0 when it is past that price already and nobody has done it yet,
- *  null when XLM alone would not. */
-export const toLiquidation = (r: BorrowerRow): number | null => (r.move === null ? null : (r.side === "short" ? r.move <= 0 : r.move >= 0) ? 0 : r.move);
+/** What must move to liquidate a loan, and how far as a signed share: XLM's price, or, where XLM does not decide it, its
+ *  whole collateral's. 0 when it is past that point already and nobody has done it yet; null without a price or
+ *  collateral. */
+export function toLiquidation(r: BorrowerRow): { move: number; of: "XLM" | "collateral" } | null {
+  if (r.move !== null) return { move: (r.side === "short" ? r.move <= 0 : r.move >= 0) ? 0 : r.move, of: "XLM" };
+  if (!r.health || !Object.values(r.collateral ?? {}).some((n) => n > 0)) return null;
+  return { move: Math.min(0, 1 / r.health - 1), of: "collateral" };
+}
 const distance = (r: BorrowerRow): number | null => {
-  const move = toLiquidation(r);
-  return move === null ? null : Math.abs(move);
+  const at = toLiquidation(r);
+  return at && Math.abs(at.move);
 };
 
-export type BorrowerKey = "debt" | "health" | "price" | "distance";
+export type BorrowerKey = "debt" | "health" | "distance";
 const VALUE: Record<BorrowerKey, (r: BorrowerRow) => number | null> = {
   debt: (r) => r.debt_usd,
   health: (r) => r.health,
-  price: (r) => r.liq_price,
   distance,
 };
+
+/** A loan under a dollar says nothing, and sorted by distance such loans would come first. */
+const DUST_USD = 1;
+export function splitDust<R extends BorrowerRow>(rows: R[]): { main: R[]; dust: number } {
+  const main = rows.filter((r) => r.debt_usd === null || r.debt_usd >= DUST_USD);
+  return { main, dust: rows.length - main.length };
+}
 
 /** A sorted copy; rows without the value go last either way. */
 export function sortBorrowers<R extends BorrowerRow>(rows: R[], key: BorrowerKey, desc: boolean): R[] {
@@ -431,7 +465,7 @@ export function sortBorrowers<R extends BorrowerRow>(rows: R[], key: BorrowerKey
   });
 }
 
-/** A move in XLM of this much or less liquidates an account that is "near". */
+/** A loan is "near" when a move of this much or less liquidates it. */
 const NEAR = 0.1;
 export const isNear = (r: BorrowerRow): boolean => (distance(r) ?? Infinity) <= NEAR;
 
@@ -481,7 +515,18 @@ export interface ActivityRow {
 }
 
 const DID: Record<ActivityRow["action"], string> = { deposit: "Deposited", withdraw: "Withdrew", borrow: "Borrowed", repay: "Repaid" };
-export const activityText = (r: ActivityRow): string => `${DID[r.action]} ${units(r.net)} ${r.symbol ?? symbolOf(r.asset)}`;
+/** The rows by day, in the order they came. */
+export function byDay<R extends { day: string }>(rows: readonly R[]): { day: string; rows: R[] }[] {
+  const out: { day: string; rows: R[] }[] = [];
+  for (const r of rows) {
+    const last = out[out.length - 1];
+    if (last?.day === r.day) last.rows.push(r);
+    else out.push({ day: r.day, rows: [r] });
+  }
+  return out;
+}
+
+export const activityWords = (r: ActivityRow): [did: string, what: string] => [DID[r.action], `${units(r.net)} ${r.symbol ?? symbolOf(r.asset)}`];
 
 // ─── Words ────────────────────────────────────────────────────────────────────
 
@@ -502,5 +547,5 @@ export function shareText(v: number | null): string {
   return pct(v * 100, v > 0 && v < 0.01 ? 1 : 0, false);
 }
 
-/** How far XLM must move to liquidate an account: "-78.5%". */
+/** How far the price must move to liquidate a loan: "-78.5%". */
 export const movesText = (move: number | null): string => (move === null ? "n/a" : move === 0 ? "now" : pct(move * 100, 1));

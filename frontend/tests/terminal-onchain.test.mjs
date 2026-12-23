@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { units, usd } from "../app/components/terminal/format.ts";
 import {
-  accountText, activityText, assetsText, BAND_TEXT, bandPrice, borrowerTotals, explorerUrl, gapText, holding, isNear, ladderPrice, lenderGroups, lenderNotes, lenders, lenderTotals, liquidationLine, minutesText,
-  movesText, poolHistory, pricedRows, rungs, sortBorrowers, shareText, splitLenders, sumRungs, toLiquidation, totalTile, unreadText,
+  accountText, activityWords, assetsText, BAND_TEXT, bandPrice, borrowerTotals, byDay, explorerUrl, gapText, holding, isNear, ladderPrice, lenderGroups, lenderNotes, lenders, lenderTotals, liquidationLine, minutesText,
+  movesText, poolHistory, poolHolds, pricedRows, rungs, sortBorrowers, shareText, splitAssets, splitDust, splitLenders, sumRungs, toLiquidation, totalTile, unreadText,
 } from "../app/components/terminal/onchainRows.ts";
 
 const HOUR = 3_600_000;
@@ -74,6 +74,28 @@ test("lenders: each pool belongs to the lender its name starts with, and they ad
   assert.deepEqual(lenderGroups(lenders(rows, undefined)), []); // nobody named them: no lender to choose
 });
 
+test("lenders: what most of a pool is in, supplied and borrowed, and how many other assets", () => {
+  const [v21, dust] = lenders([reserve(V21, XLM, 698_600_000, 10), reserve(V21, USDC, 13_800_000, 12_400_000), reserve(V21, "CEURC0000000", 50_000, 0, { symbol: "EURC", price: 1.1 }), reserve("CONE", USDC, 5, 0)], undefined);
+  assert.deepEqual([poolHolds(v21, "supplied"), poolHolds(v21, "borrowed")], ["698.6M XLM +2", "12.4M USDC +1"]);
+  assert.deepEqual([poolHolds(dust, "supplied"), poolHolds(dust, "borrowed")], ["5 USDC", ""]);
+  const [unpriced] = lenders([reserve(V21, "CNOPRICE0000", 9, 4, { symbol: "ODD", price: null }), reserve(V21, USDC, 1, 0)], undefined);
+  assert.equal(poolHolds(unpriced, "supplied"), "1 USDC +1"); // dollars known before dollars not known
+  assert.equal(poolHolds(unpriced, "borrowed"), "4 ODD");
+});
+
+test("lenders: an opened pool lists the assets somebody uses, and counts the rest", () => {
+  const listed = (rows) => splitAssets(lenders(rows, undefined)[0].assets);
+  const { main, idle } = listed([
+    reserve(V21, USDC, 100, 0),
+    reserve(V21, "CDUST", 0.4, 0, { symbol: "DUST" }),
+    reserve(V21, "CNOPRICE", 4_165, 0, { symbol: "SUSDE", price: null }),
+    reserve(V21, "COWED", 5, 2, { symbol: "ODD", price: null }),
+  ]);
+  assert.deepEqual([main.map((a) => a.symbol), idle], [["USDC", "ODD"], 2]);
+  const empty = listed([reserve(V21, USDC, 0, 0), reserve(V21, XLM, 0, 0)]);
+  assert.deepEqual([empty.main.length, empty.idle], [2, 0]); // a pool nobody uses still shows what it is for
+});
+
 test("lenders: a pool that could not be read keeps its line, with what it held when it was", () => {
   const near = "ibtc-ixlmusdc.v1.tmplr.near";
   const list = lenders(
@@ -95,12 +117,13 @@ test("a pool's history: supplied and borrowed by day in dollars, and what its ma
     reserve(V21, "CNOPRICE", 9e9, 9e9, { t: on(0), price: null, borrow_apr: 0.5 }),
     reserve(V21, XLM, 2_000, 10, { t: on(2), borrow_apr: 0.003 }), // nothing was read on the day between
     reserve(V21, USDC, 100, 90, { t: on(2), borrow_apr: 0.09 }),
-  ]);
+    reserve(OLD, USDC, 5e6, 4e6, { t: on(1) }), // an older worker answers with every pool
+  ], V21);
   assert.deepEqual(h.days, ["2026-12-22", "2026-12-23", "2026-12-24"]);
   assert.deepEqual(h.panes.map((p) => [p.unit, p.series.map((s) => [s.name, s.values])]), [["usd", [["Supplied", [200, null, 300]], ["Borrowed", [41, null, 91]]]], ["rate", [["USDC borrow rate", [0.04, null, 0.09]]]]]);
   // Nothing was ever borrowed: no rate to draw.
-  assert.deepEqual(poolHistory([reserve(OLD, USDC, 100, 0)]).panes.map((p) => p.series.map((s) => s.name)), [["Supplied", "Borrowed"]]);
-  assert.deepEqual(poolHistory([]), { days: [], panes: [] });
+  assert.deepEqual(poolHistory([reserve(OLD, USDC, 100, 0)], OLD).panes.map((p) => p.series.map((s) => s.name)), [["Supplied", "Borrowed"]]);
+  assert.deepEqual(poolHistory([reserve(OLD, USDC, 100, 0)], V21), { days: [], panes: [] });
 });
 
 test("lenders: a pool says when its borrowers do not add up yet, and when its reading is old", () => {
@@ -197,25 +220,40 @@ test("the totals in three figures, with the liquidations nobody could price said
 
 const borrower = (account, debt_usd, health, liq_price, move, over = {}) => ({ pool: V21, account, label: null, collateral: {}, debt: {}, collateral_usd: null, debt_usd, health, liq_price, side: "long", move, ...over });
 
-test("borrowers sort by debt, health, liquidation price or distance, those without a value last either way", () => {
+test("borrowers sort by debt, health or distance, those without a value last either way", () => {
   const rows = [borrower("A", 5, 1.2, 0.09, -0.2), borrower("B", null, null, null, null, { side: "none" }), borrower("C", 90, 4.7, 0.02, -0.8), borrower("D", 40, 1.05, 0.12, 0.05, { side: "short" })];
   const order = (key, desc) => sortBorrowers(rows, key, desc).map((r) => r.account).join("");
   assert.equal(order("debt", true), "CDAB");
   assert.equal(order("debt", false), "ADCB");
   assert.equal(order("health", false), "DACB");
-  assert.equal(order("price", true), "DACB");
   assert.equal(order("distance", false), "DACB"); // a short 5% away is closer than a long 20% away
   assert.equal(order("distance", true), "CADB");
   assert.equal(rows.map((r) => r.account).join(""), "ABCD"); // the rows given stay as they were
 });
 
-test("a loan already past its liquidation price reads now, counts as near and comes first", () => {
-  const rows = [borrower("FAR", 5, 1.2, 0.09, -0.2), borrower("PAST", 17_689, 0.968, 0.1177, 0.032), borrower("SHORT", 7, 0.9, 0.05, -0.4, { side: "short" }), borrower("CLOSE", 40, 1.05, 0.12, 0.05, { side: "short" }), borrower("NONE", 9, 0.97, null, null, { side: "none" })];
-  assert.deepEqual(rows.map(toLiquidation), [-0.2, 0, 0, 0.05, null]);
-  assert.deepEqual(rows.map((r) => movesText(toLiquidation(r))), ["-20.0%", "now", "now", "+5.0%", "n/a"]);
-  assert.deepEqual(rows.map(isNear), [false, true, true, true, false]);
-  assert.deepEqual(sortBorrowers(rows, "distance", false).map((r) => r.account), ["PAST", "SHORT", "CLOSE", "FAR", "NONE"]);
-  assert.deepEqual(borrowerTotals(rows).near, { accounts: 3, debtUsd: 17_736 });
+test("how far a loan is from liquidation: by XLM's price, or by its collateral's where XLM does not decide it", () => {
+  const none = (account, debt, health, collateral) => borrower(account, debt, health, null, null, { side: "none", collateral });
+  const rows = [
+    borrower("FAR", 5, 1.2, 0.09, -0.2),
+    borrower("PAST", 17_689, 0.968, 0.1177, 0.032), // past its price already, and nobody has done it yet
+    borrower("SHORT", 7, 0.9, 0.05, -0.4, { side: "short" }),
+    borrower("CLOSE", 40, 1.05, 0.12, 0.05, { side: "short" }),
+    none("FUND", 3_085_565, 1.1104, { CDEJAAA: 3.4e6 }),
+    none("BTC", 9, 0.97, { CBTC: 1 }),
+    none("BAD_DEBT", 182, 0, {}),
+    none("NO_PRICE", 40, null, { CODD: 1 }),
+  ];
+  assert.deepEqual(rows.map((r) => toLiquidation(r)?.of ?? null), ["XLM", "XLM", "XLM", "XLM", "collateral", "collateral", null, null]);
+  assert.deepEqual(rows.map((r) => movesText(toLiquidation(r)?.move ?? null)), ["-20.0%", "now", "now", "+5.0%", "-9.9%", "now", "n/a", "n/a"]);
+  assert.deepEqual(rows.map(isNear), [false, true, true, true, true, true, false, false]);
+  assert.deepEqual(sortBorrowers(rows, "distance", false).map((r) => r.account), ["PAST", "SHORT", "BTC", "CLOSE", "FUND", "FAR", "BAD_DEBT", "NO_PRICE"]);
+  assert.deepEqual(borrowerTotals(rows).near, { accounts: 5, debtUsd: 3_103_310 });
+});
+
+test("loans under a dollar are counted, not listed, and one without a price is not one of them", () => {
+  const rows = [borrower("A", 5, 1.2, 0.09, -0.2), borrower("CENTS", 0.53, 0.84, 0.13, -0.1), borrower("NO_PRICE", null, null, null, null), borrower("ONE", 1, 2, 0.05, -0.5), borrower("NONE", 0, 2, 0.05, -0.5)];
+  const { main, dust } = splitDust(rows);
+  assert.deepEqual([main.map((r) => r.account), dust], [["A", "NO_PRICE", "ONE"], 2]);
 });
 
 test("an account by its label, its name on NEAR, or the ends of its id", () => {
@@ -242,8 +280,14 @@ test("an account or a transaction opens on its own chain's explorer", () => {
 
 test("a move reads as what the wallet did that day, net, and in how many moves", () => {
   const move = (action, net, over = {}) => ({ day: "2026-12-22", t: T, protocol: "blend-pools-v2", pool: OLD, pool_name: "Blend Fixed", account: "CDB2", label: null, asset: USDC, symbol: "USDC", action, net, net_usd: net, moves: 1, tx_hash: "ab", ...over });
-  assert.deepEqual([move("withdraw", 437_744.68), move("deposit", 74_205), move("borrow", 557_000), move("repay", 100_000, { asset: XLM, symbol: null })].map(activityText), ["Withdrew 437.7k USDC", "Deposited 74.2k USDC", "Borrowed 557.0k USDC", "Repaid 100.0k XLM"]);
-  assert.equal(activityText(move("deposit", 5, { asset: "CNONAMEATALL", symbol: null })), "Deposited 5 CNON…TALL");
+  assert.deepEqual([move("withdraw", 437_744.68), move("deposit", 74_205), move("borrow", 557_000), move("repay", 100_000, { asset: XLM, symbol: null })].map(activityWords), [["Withdrew", "437.7k USDC"], ["Deposited", "74.2k USDC"], ["Borrowed", "557.0k USDC"], ["Repaid", "100.0k XLM"]]);
+  assert.deepEqual(activityWords(move("deposit", 5, { asset: "CNONAMEATALL", symbol: null })), ["Deposited", "5 CNON…TALL"]);
+});
+
+test("moves come under their day, in the order they came", () => {
+  const rows = [{ day: "2026-12-23", n: 1 }, { day: "2026-12-22", n: 2 }, { day: "2026-12-22", n: 3 }, { day: "2026-12-20", n: 4 }];
+  assert.deepEqual(byDay(rows).map((g) => [g.day, g.rows.map((r) => r.n)]), [["2026-12-23", [1]], ["2026-12-22", [2, 3]], ["2026-12-20", [4]]]);
+  assert.deepEqual(byDay([]), []);
 });
 
 test("a position its pool could not price has unknown dollars, not zero, and goes last", () => {

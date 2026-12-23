@@ -8,7 +8,7 @@
 import { day, dayYear, listed, pct, stamp, units, usd } from "./format.ts";
 import { shareText, totalTile, type LiquidationTotal } from "./onchainRows.ts";
 import { rangeStart } from "./sdfRange.ts";
-import { denseDays, type Pane } from "./timePanes.ts";
+import { denseDays, paneValue, type Pane } from "./timePanes.ts";
 
 /** Debt by what liquidates it: a fall in XLM (long), a rise (short), or neither (other). In dollars. */
 export interface LeverageDay {
@@ -150,9 +150,8 @@ export function lateLines(late: readonly LateRead[]): string[] {
 
 /** What the lines leave out: the debt by what would liquidate it. */
 export function sidesText(now: LeverageNow): string {
-  const owed = now.long_usd + now.short_usd + now.other_usd;
   const other = now.other_usd ? ` XLM does not decide the other ${dollars(now.other_usd)}: it is borrowed against assets such as BTC and tokenized funds.` : "";
-  return `Of the ${dollars(owed)} owed now, a fall in XLM would liquidate ${dollars(now.long_usd)} and a rise ${dollars(now.short_usd)}.${other}`;
+  return `A fall in XLM would liquidate ${dollars(now.long_usd)} of the debt, a rise ${dollars(now.short_usd)}.${other}`;
 }
 
 export const zenexText = (z: Zenex | null): string | null =>
@@ -173,8 +172,15 @@ const BORROWED_XLM = "var(--gold)";
 /** What the perpetuals do is there to compare with. */
 const PERPS = "var(--muted)";
 
+/** The lenders that joined after `first`, by the day each began to count. */
+function joinsAfter(first: string, since: readonly Since[]): { from: string; names: string[] }[] {
+  const byDay = new Map<string, string[]>();
+  for (const s of since) if (s.from > first) byDay.set(s.from, [...(byDay.get(s.from) ?? []), s.name]);
+  return [...byDay].sort(([a], [b]) => (a < b ? -1 : 1)).map(([from, names]) => ({ from, names }));
+}
+
 /** The charts of the last `count` days (null: all), under each other on the same days. */
-export function leverageView(a: Pick<LeverageAnswer, "rows" | "perps" | "rates">, count: number | null): { days: string[]; panes: Pane[] } {
+export function leverageView(a: Pick<LeverageAnswer, "rows" | "perps" | "rates" | "since">, count: number | null): { days: string[]; panes: Pane[] } {
   if (!a.rows.length) return { days: [], panes: [] };
   const last = [...a.rows, ...a.perps].reduce((m, r) => (r.day > m ? r.day : m), "");
   const all = denseDays(a.rows[0].day, last);
@@ -186,19 +192,18 @@ export function leverageView(a: Pick<LeverageAnswer, "rows" | "perps" | "rates">
   };
   const filled = new Set(a.rows.filter((r) => r.filled).map((r) => r.day));
   const series = (name: string, color: string, values: (number | null)[]) => ({ name, color, values: values.slice(skip) });
+  const days = all.slice(skip);
+  const marks = joinsAfter(days[0], a.since).map((j) => ({ at: days.indexOf(j.from), text: `+ ${j.names.join(", ")}` }));
   return {
-    days: all.slice(skip),
+    days,
     panes: [
-      { unit: "usd", series: [{ ...series("Debt backed by XLM", ON_CHAIN, byDay(a.rows, (r) => r.long_usd)), dashed: all.slice(skip).map((d) => filled.has(d)) }] },
-      { unit: "usd", series: [series("Without the largest wallet", ON_CHAIN, byDay(a.rows, (r) => r.long_usd - r.top_usd)), series("XLM borrowed", BORROWED_XLM, byDay(a.rows, (r) => r.short_usd))] },
+      { unit: "usd", marks, series: [{ ...series("Debt backed by XLM", ON_CHAIN, byDay(a.rows, (r) => r.long_usd)), dashed: days.map((d) => filled.has(d)) }] },
+      { unit: "usd", marks, series: [series("Without the largest wallet", ON_CHAIN, byDay(a.rows, (r) => r.long_usd - r.top_usd)), series("XLM borrowed", BORROWED_XLM, byDay(a.rows, (r) => r.short_usd))] },
       { unit: "usd", series: [series("Perpetual open interest", PERPS, byDay(a.perps, (r) => r.oi_usd))] },
       { unit: "rate", series: [series("Cost of borrowing USDC", ON_CHAIN, trailingMean(byDay(a.rates, (r) => r.usdc_apr))), series("Perpetual funding", PERPS, trailingMean(byDay(a.rates, (r) => r.funding_apr)))] },
     ],
   };
 }
-
-/** A pane's value in words. */
-export const paneValue = (v: number | null, unit: Pane["unit"]): string => (v === null ? "n/a" : unit === "usd" ? dollars(v) : pct(v * 100, 1, false));
 
 /** The charts as a table, the newest day first. */
 export function leverageTable(v: { days: string[]; panes: Pane[] }): { head: string[]; rows: { day: string; cells: string[] }[] } {
@@ -213,12 +218,10 @@ const span = (a: string, b: string): string => `${a.slice(0, 4) === b.slice(0, 4
 
 /** From when each lender counts, for those that joined after the first day shown. */
 function joinedText(first: string, since: readonly Since[]): string | null {
-  const byDay = new Map<string, string[]>();
-  for (const s of since) if (s.from > first) byDay.set(s.from, [...(byDay.get(s.from) ?? []), s.name]);
-  if (!byDay.size) return null;
-  const parts = [...byDay].sort(([a], [b]) => (a < b ? -1 : 1)).map(([from, names]) => ({ from, names, count: names.length === 1 ? "counts" : "count" }));
+  const parts = joinsAfter(first, since).map((j) => ({ ...j, count: j.names.length === 1 ? "counts" : "count" }));
+  if (!parts.length) return null;
   // With none of them there yet, Blend is alone up to the first.
-  if (byDay.size && since.every((s) => s.from > first)) {
+  if (since.every((s) => s.from > first)) {
     const [head, ...rest] = parts;
     return `Blend alone before ${dayYear(head.from)}; ${listed(head.names)} ${head.count} from then${rest.map((p) => `, ${listed(p.names)} from ${dayYear(p.from)}`).join("")}.`;
   }
@@ -234,7 +237,7 @@ export function leverageNotes(rows: readonly LeverageDay[], since: readonly Sinc
   const first = rows[0].day;
   const marked: string[] = [];
   const filled = rows.filter((r) => r.filled);
-  if (filled.length) marked.push(`Dashed, ${span(filled[0].day, filled[filled.length - 1].day)}: the largest wallet's newest loan is counted from its own public transfers, because its pool was not read yet.`);
+  if (filled.length) marked.push(`Dashed, ${span(filled[0].day, filled[filled.length - 1].day)}: the largest wallet's newest loan is counted from its own public transfers, because its pool was not read yet. The others who borrowed there are not counted.`);
   const joined = joinedText(first, since);
   if (joined) marked.push(joined);
   const late = rows.filter((r) => r.late_usd > (r.long_usd + r.short_usd + r.other_usd) * LATE_SHARE);

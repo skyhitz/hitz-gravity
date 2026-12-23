@@ -3,9 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { niceTicks } from "../app/components/chartTime.ts";
 import { freeTiles, lateLines, LEVERAGE_FROM, LEVERAGE_RANGES, leverageNotes, leverageTable, leverageView, sidesText, summaryTiles, trailingMean, zenexText } from "../app/components/terminal/onchainLeverage.ts";
-import { denseDays, indexAt, paneDomain, runs } from "../app/components/terminal/timePanes.ts";
+import { denseDays, indexAt, lastKnown, paneDomain, paneTicks, paneValue, runs, tickText } from "../app/components/terminal/timePanes.ts";
 
 const T = Date.UTC(2026, 11, 23, 3, 6);
 const now = (over = {}) => ({
@@ -66,9 +65,9 @@ test("a lender that could not be read says since when, and that it still counts"
 test("who decides the debt: XLM falling, XLM rising, or neither", () => {
   assert.equal(
     sidesText(now()),
-    "Of the $25.3M owed now, a fall in XLM would liquidate $13.9M and a rise $118.0k. XLM does not decide the other $11.3M: it is borrowed against assets such as BTC and tokenized funds.",
+    "A fall in XLM would liquidate $13.9M of the debt, a rise $118.0k. XLM does not decide the other $11.3M: it is borrowed against assets such as BTC and tokenized funds.",
   );
-  assert.equal(sidesText(now({ other_usd: 0 })), "Of the $14.0M owed now, a fall in XLM would liquidate $13.9M and a rise $118.0k.");
+  assert.equal(sidesText(now({ other_usd: 0 })), "A fall in XLM would liquidate $13.9M of the debt, a rise $118.0k.");
 });
 
 test("Zenex in one line, and nothing when it was not read today", () => {
@@ -114,6 +113,14 @@ test("a range shows its last days, averaged over the days before them too", () =
   assert.equal(LEVERAGE_FROM, "2024-05-01");
 });
 
+test("the on-chain charts mark the days other lenders begin to count, after the first day shown", () => {
+  const since = [{ protocol: "blnt-v3", name: "BLNT", from: "2026-12-20" }, { protocol: "templar-lending", name: "Templar", from: "2026-12-20" }, { protocol: "xoxno-lending", name: "XOXNO", from: "2026-12-21" }];
+  const a = answer(denseDays("2026-09-01", "2026-12-22").map((d) => day(d)), { since });
+  const joins = [{ at: 87, text: "+ BLNT, Templar" }, { at: 88, text: "+ XOXNO" }];
+  assert.deepEqual(leverageView(a, 90).panes.map((p) => p.marks), [joins, joins, undefined, undefined]);
+  assert.deepEqual(leverageView({ ...a, rows: a.rows.filter((r) => r.day >= "2026-12-20") }, 90).panes[0].marks, [{ at: 1, text: "+ XOXNO" }]);
+});
+
 test("a trailing week's mean needs one day recorded in it", () => {
   assert.deepEqual(trailingMean([null, 1, 3, null, null, null, null, null, null, 5], 3), [null, 1, 2, 2, 3, null, null, null, null, 5]);
 });
@@ -135,7 +142,7 @@ test("the days counted another way are marked, and the lenders that joined are n
   const rows = [day("2026-11-12"), day("2026-11-13", { filled: true }), day("2026-12-22", { filled: true }), day("2026-12-23", { unpriced: 9 }), day("2026-12-24", { unpriced: 2 })];
   const { marked, more } = leverageNotes(rows, since, []);
   assert.deepEqual(marked, [
-    "Dashed, Nov 13 to Dec 22, 2026: the largest wallet's newest loan is counted from its own public transfers, because its pool was not read yet.",
+    "Dashed, Nov 13 to Dec 22, 2026: the largest wallet's newest loan is counted from its own public transfers, because its pool was not read yet. The others who borrowed there are not counted.",
     "Blend alone before Dec 23, 2026; BLNT, Templar and XOXNO count from then.",
   ]);
   assert.deepEqual(more, ["Up to 9 borrowers a day also owe a token with no price: that part is left out.", "The cost of USDC and the funding are 7-day averages."]);
@@ -179,9 +186,22 @@ test("dollars start at zero, and a rate can go under it", () => {
   assert.deepEqual(paneDomain([[null], [0, 0]]), [0, 1]); // nothing owed: an empty chart, not a division by zero
 });
 
-test("ticks are round and stay inside the axis", () => {
-  assert.deepEqual(niceTicks(0, 54e6, 3), [0, 20e6, 40e6]);
-  assert.deepEqual(niceTicks(0, 1, 2), [0, 0.5, 1]);
+test("an axis has round labels inside it, two at the least", () => {
+  assert.deepEqual(paneTicks([0, 54e6], 3), [0, 20e6, 40e6]);
+  assert.deepEqual(paneTicks([0, 1], 2), [0, 0.5, 1]);
+  assert.deepEqual(paneTicks([-0.17, 0.243], 2), [0, 0.2]); // two steps would be 25% each and leave 0% alone
+});
+
+test("a value and an axis label read in dollars or in percent a year, with the decimal they need", () => {
+  assert.deepEqual([13_773_363, 0, null].map((v) => paneValue(v, "usd")), ["$13.8M", "$0", "n/a"]);
+  assert.deepEqual([0.0911, -0.034, 0, null].map((v) => paneValue(v, "rate")), ["9.1%", "-3.4%", "0.0%", "n/a"]);
+  assert.deepEqual([0, 500_000, 2_500_000, 20e6, 300e6].map((v) => tickText(v, "usd")), ["$0", "$500k", "$2.5M", "$20M", "$300M"]);
+  assert.deepEqual([-0.2, 0, 0.025, 0.1].map((v) => tickText(v, "rate")), ["-20%", "0%", "2.5%", "10%"]);
+  assert.equal(tickText(0.1 + 0.2, "rate"), "30%");
+});
+
+test("at rest a chart reads the last day its first line has a value", () => {
+  assert.deepEqual([[1, 2, null], [null], [], [3]].map(lastKnown), [1, 0, 0, 0]);
 });
 
 test("the pointer finds the nearest day, and stays on the chart", () => {
