@@ -13,21 +13,12 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { axisLabel, dailyTicks, fmtDate, fmtDateTime, fmtDay, tickCount } from "./chartTime";
+import { axisLabel, dailyTicks, fmtDate, fmtDateTime, fmtDay, niceTicks, tickCount } from "./chartTime";
 
 export { fmtDate, fmtDateTime };
 
 const CHART_H = 210;
 const PAD = { top: 12, right: 72, bottom: 26, left: 2 };
-
-function niceTicks(lo: number, hi: number, count: number): number[] {
-  const step = (hi - lo) / count;
-  const mag = 10 ** Math.floor(Math.log10(step));
-  const nice = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step) ?? step;
-  const out: number[] = [];
-  for (let v = Math.ceil(lo / nice) * nice; v <= hi + nice * 1e-9; v += nice) out.push(v);
-  return out;
-}
 
 export function TimeSeriesChart({
   points,

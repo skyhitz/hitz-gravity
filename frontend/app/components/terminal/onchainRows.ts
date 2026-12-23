@@ -1,13 +1,15 @@
 /**
- * The numbers behind the on-chain section's cards (OnchainPanels.tsx): each lending pool in dollars, the
- * liquidation ladder of all pools together, and the borrowers' order, totals and words.
+ * The numbers and words behind the on-chain section's cards (OnchainPanels.tsx, OnchainActivity.tsx): each lending
+ * pool in dollars and by day, the liquidation ladder of all pools together, the liquidations, the borrowers' order,
+ * totals and names, and what the wallets did. On-chain leverage has its own (onchainLeverage.ts).
  *
  * The data worker names the pools and assets it has read (`pools`, `symbols`, `prices`); an older one sends none of
  * them, so each is optional here and the cards fall back to short contract ids.
  *
  * Pure and erasable TypeScript, run in Node by tests/terminal-onchain.test.mjs. House style: no em-dashes.
  */
-import { dayYear, pct, price, short, stamp, units, usd } from "./format.ts";
+import { dayYear, listed, pct, price, short, stamp, units, usd } from "./format.ts";
+import { denseDays, type Pane } from "./timePanes.ts";
 
 const HOUR_MS = 3_600_000;
 export const XLM_ID = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA";
@@ -19,17 +21,45 @@ const KNOWN_SYMBOLS: Record<string, string> = {
 };
 const symbolOf = (asset: string, symbols?: Record<string, string>): string => symbols?.[asset] ?? KNOWN_SYMBOLS[asset] ?? short(asset);
 
+// ─── Accounts and links ───────────────────────────────────────────────────────
+
+const STELLAR_ID = /^[GC][A-Z2-7]{55}$/;
+/** Templar opens an account of its own on NEAR for a borrower who comes with a wallet from another chain. */
+const TEMPLAR_USER = /^([0-9a-f]{12})\.user\d+\.tmplr\.near$/;
+const NAME_CHARS = 24;
+
+/** An account without a label: the name it has on NEAR, or the ends of its id. */
+export function accountText(id: string): string {
+  if (STELLAR_ID.test(id)) return short(id);
+  const name = TEMPLAR_USER.exec(id)?.[1] ?? id;
+  return name.length <= NAME_CHARS ? name : short(name);
+}
+
+const STELLAR_EXPLORER = "https://stellar.expert/explorer/public";
+const NEAR_EXPLORER = "https://nearblocks.io";
+
+/** An account, contract or transaction on its own chain's explorer: Templar's lending runs on NEAR. */
+export function explorerUrl(id: string, tx = false): string {
+  if (tx) return /^[0-9a-f]{64}$/.test(id) ? `${STELLAR_EXPLORER}/tx/${id}` : `${NEAR_EXPLORER}/txns/${id}`;
+  return STELLAR_ID.test(id) ? `${STELLAR_EXPLORER}/${id.startsWith("C") ? "contract" : "account"}/${id}` : `${NEAR_EXPLORER}/address/${id}`;
+}
+
 // ─── Lenders ──────────────────────────────────────────────────────────────────
 
 export type PoolStatus = "active" | "on ice" | "frozen" | "setup";
 
 export interface PoolInfo {
   pool: string;
+  /** Its lender's name first: "Blend Fixed v2.1", "Templar BTC/USDC", "XOXNO". */
   name: string;
   status: PoolStatus | null;
   /** Accounts with debt in it, and the share of its debt they add up to. */
   borrowers: number | null;
   covered: number | null;
+  /** When it was last read, and what it held and had lent then. */
+  read?: number;
+  supplied_usd?: number | null;
+  borrowed_usd?: number | null;
 }
 
 export interface ReserveRow {
@@ -60,6 +90,8 @@ export interface LenderAsset {
 export interface Lender {
   pool: string;
   name: string;
+  /** Whose pool it is; null until the pool has a name. */
+  lender: string | null;
   status: PoolStatus | null;
   /** When it was last read. */
   t: number;
@@ -72,12 +104,13 @@ export interface Lender {
   rate: { symbol: string; apr: number } | null;
   borrowers: number | null;
   covered: number | null;
-  /** Largest debt first, then largest supply. */
+  /** Largest debt first, then largest supply; none when the pool could not be read lately. */
   assets: LenderAsset[];
 }
 
-/** Pools with less than this supplied and borrowed wait behind a button. */
-export const SMALL_POOL_USD = 1_000;
+/** A pool has a line of its own once it has lent this much, or holds this much to lend. */
+const LENT_USD = 1_000;
+const TO_LEND_USD = 250_000;
 
 /** Larger first, unknown last. */
 const down = (a: number | null, b: number | null) => (b ?? -1) - (a ?? -1);
@@ -86,14 +119,18 @@ const total = (xs: (number | null)[]): number | null => {
   return known.length ? known.reduce((s, x) => s + x, 0) : null;
 };
 
-/** Each pool at its newest reading, the largest debt first, then the largest supply. */
+/** Each pool at its newest reading, the largest debt first, then the largest supply. A pool among `pools` without rows
+ *  could not be read lately: it keeps what it held when it was. */
 export function lenders(rows: ReserveRow[], pools: PoolInfo[] | undefined): Lender[] {
   const info = new Map((pools ?? []).map((p) => [p.pool, p]));
-  const newest = new Map<string, number>();
-  for (const r of rows) newest.set(r.pool, Math.max(newest.get(r.pool) ?? 0, r.t));
-  const out = [...newest].map(([pool, t]): Lender => {
-    const assets = rows
-      .filter((r) => r.pool === pool && r.t === t)
+  const byPool = new Map<string, ReserveRow[]>();
+  for (const r of rows) byPool.set(r.pool, [...(byPool.get(r.pool) ?? []), r]);
+  for (const p of pools ?? []) if (p.read !== undefined && !byPool.has(p.pool)) byPool.set(p.pool, []);
+  const out = [...byPool].map(([pool, its]): Lender => {
+    const p = info.get(pool);
+    const t = its.length ? its.reduce((m, r) => Math.max(m, r.t), 0) : p!.read!;
+    const assets = its
+      .filter((r) => r.t === t)
       .map(
         (r): LenderAsset => ({
           asset: r.asset,
@@ -108,13 +145,13 @@ export function lenders(rows: ReserveRow[], pools: PoolInfo[] | undefined): Lend
         }),
       )
       .sort((a, b) => down(a.borrowedUsd, b.borrowedUsd) || down(a.suppliedUsd, b.suppliedUsd));
-    const suppliedUsd = total(assets.map((a) => a.suppliedUsd));
-    const borrowedUsd = total(assets.map((a) => a.borrowedUsd));
+    const suppliedUsd = its.length ? total(assets.map((a) => a.suppliedUsd)) : (p?.supplied_usd ?? null);
+    const borrowedUsd = its.length ? total(assets.map((a) => a.borrowedUsd)) : (p?.borrowed_usd ?? null);
     const top = assets[0];
-    const p = info.get(pool);
     return {
       pool,
       name: p?.name ?? short(pool),
+      lender: p?.name.split(" ")[0] ?? null,
       status: p?.status ?? null,
       t,
       suppliedUsd,
@@ -129,10 +166,29 @@ export function lenders(rows: ReserveRow[], pools: PoolInfo[] | undefined): Lend
   return out.sort((a, b) => down(a.borrowedUsd, b.borrowedUsd) || down(a.suppliedUsd, b.suppliedUsd));
 }
 
-/** Pools with a line of their own, and the small or unpriced ones that wait behind a button. */
+/** Pools with a line of their own, and the small, idle or unpriced ones that wait behind a button. */
 export function splitLenders(list: Lender[]): { main: Lender[]; small: Lender[] } {
-  const big = (l: Lender) => Math.max(l.suppliedUsd ?? 0, l.borrowedUsd ?? 0) >= SMALL_POOL_USD;
+  const big = (l: Lender) => (l.borrowedUsd ?? 0) >= LENT_USD || (l.suppliedUsd ?? 0) >= TO_LEND_USD;
   return { main: list.filter(big), small: list.filter((l) => !big(l)) };
+}
+
+export interface LenderGroup {
+  name: string;
+  borrowedUsd: number;
+  pools: number;
+}
+
+/** The lenders behind the pools, the one with the most lent first. */
+export function lenderGroups(list: Lender[]): LenderGroup[] {
+  const groups = new Map<string, LenderGroup>();
+  for (const l of list) {
+    if (l.lender === null) continue;
+    const g = groups.get(l.lender) ?? { name: l.lender, borrowedUsd: 0, pools: 0 };
+    g.borrowedUsd += l.borrowedUsd ?? 0;
+    g.pools += 1;
+    groups.set(l.lender, g);
+  }
+  return [...groups.values()].sort((a, b) => b.borrowedUsd - a.borrowedUsd);
 }
 
 /** All pools together. */
@@ -153,6 +209,36 @@ export function lenderNotes(l: Lender, newest: number): string[] {
   if (l.covered !== null && l.covered < COVERED) notes.push(`${l.covered < 0.01 ? "under 1%" : pct(Math.floor(l.covered * 100), 0, false)} of its debt matched to borrowers so far`);
   if (newest - l.t > POOL_STALE_MS) notes.push(`last read ${stamp(l.t)}`);
   return notes;
+}
+
+const isoDay = (t: number): string => new Date(t).toISOString().slice(0, 10);
+
+/** One pool by day, in dollars: supplied and borrowed, and under them the borrow rate of the asset most of its debt
+ *  is in. */
+export function poolHistory(rows: ReserveRow[]): { days: string[]; panes: Pane[] } {
+  if (!rows.length) return { days: [], panes: [] };
+  const byDay = new Map<string, ReserveRow[]>();
+  for (const r of rows) byDay.set(isoDay(r.t), [...(byDay.get(isoDay(r.t)) ?? []), r]);
+  const read = [...byDay.keys()].sort();
+  const last = read[read.length - 1];
+  const days = denseDays(read[0], last);
+  const dollars = (amount: (r: ReserveRow) => number) => days.map((d) => total((byDay.get(d) ?? []).map((r) => (r.price === null ? null : amount(r) * r.price))));
+  const owed = (r: ReserveRow) => r.borrowed * (r.price ?? 0);
+  const main = byDay.get(last)!.reduce((a, b) => (owed(b) > owed(a) ? b : a));
+  const panes: Pane[] = [
+    {
+      unit: "usd",
+      series: [
+        { name: "Supplied", color: "var(--muted)", values: dollars((r) => r.supplied) },
+        { name: "Borrowed", color: "var(--accent)", values: dollars((r) => r.borrowed) },
+      ],
+    },
+  ];
+  if (owed(main)) {
+    const rates = days.map((d) => byDay.get(d)?.find((r) => r.asset === main.asset)?.borrow_apr ?? null);
+    panes.push({ unit: "rate", series: [{ name: `${main.symbol ?? symbolOf(main.asset)} borrow rate`, color: "var(--accent)", values: rates }] });
+  }
+  return { days, panes };
 }
 
 // ─── The liquidation ladder ───────────────────────────────────────────────────
@@ -201,6 +287,15 @@ export const sumRungs = (at: Omit<Rung, "band">[]): Omit<Rung, "band"> => ({
   accounts: at.reduce((s, r) => s + r.accounts, 0),
 });
 
+const LATE_NAMED = 3;
+/** What a sum over the lenders leaves out, because it was not read for three hours. */
+export function unreadText(late: readonly { name: string }[]): string | null {
+  if (!late.length) return null;
+  const rest = late.length - LATE_NAMED;
+  const names = late.slice(0, LATE_NAMED).map((l) => l.name);
+  return `Without ${listed(rest > 0 ? [...names, `${rest} other${rest === 1 ? "" : "s"}`] : names)}, not read for over 3 hours.`;
+}
+
 /** XLM's price in the newest ladder. */
 export const ladderPrice = (rows: LadderRow[]): number | null => (rows.length ? rows.reduce((a, b) => (b.t > a.t ? b : a)).price : null);
 
@@ -216,6 +311,7 @@ export interface Liquidation {
   id: string;
   /** When something last happened to it: the list's order. */
   t: number;
+  protocol?: string;
   pool: string;
   pool_name: string | null;
   account: string | null;
@@ -250,14 +346,18 @@ export interface LiquidationTotal {
   repaid_usd: number;
 }
 
+/** Lenders without an auction: whoever repays the loan takes its collateral in the same transaction. */
+const AT_ONCE: ReadonlySet<string | undefined> = new Set(["templar-lending", "xoxno-lending"]);
+
 /** What was sold and repaid, or what is on offer while nothing has sold; and how it went. */
 export function liquidationLine(l: Liquidation): { collateralUsd: number | null; debtUsd: number | null; sold: boolean; outcome: string } {
   const sold = l.fills > 0;
+  const took = AT_ONCE.has(l.protocol) ? "at once" : minutesText(l.minutes);
   return {
     collateralUsd: sold ? l.sold_usd : l.offered_usd,
     debtUsd: sold ? l.repaid_usd : l.owed_usd,
     sold,
-    outcome: l.status === "filled" ? minutesText(l.minutes) : `${l.status}${sold ? ", part sold" : ""}`,
+    outcome: l.status === "filled" ? took : `${l.status}${sold ? ", part sold" : ""}`,
   };
 }
 
@@ -286,6 +386,8 @@ export const gapText = (gap: { from: number; to: number }): string => `All time 
 export interface BorrowerRow {
   pool: string;
   account: string;
+  /** Which of the account's positions, on a lender that gives it several (XOXNO). */
+  position?: string | null;
   label: string | null;
   collateral: Record<string, number>;
   debt: Record<string, number>;
@@ -295,6 +397,7 @@ export interface BorrowerRow {
   liq_price: number | null;
   /** long: a fall in XLM liquidates it. short: a rise does. none: XLM's price does not. */
   side: string;
+  /** From XLM's price to the one that liquidates it, as a signed share. */
   move: number | null;
   /** An asset of it had no price in its pool: the dollars leave that asset out. */
   unpriced?: boolean;
@@ -303,12 +406,20 @@ export interface BorrowerRow {
 /** A side left at zero dollars because nothing in it had a price is unknown, not zero. */
 export const pricedRows = <R extends BorrowerRow>(rows: R[]): R[] => rows.map((r) => (r.unpriced ? { ...r, collateral_usd: r.collateral_usd || null, debt_usd: r.debt_usd || null } : r));
 
+/** How far XLM must move to liquidate the account: 0 when it is past that price already and nobody has done it yet,
+ *  null when XLM alone would not. */
+export const toLiquidation = (r: BorrowerRow): number | null => (r.move === null ? null : (r.side === "short" ? r.move <= 0 : r.move >= 0) ? 0 : r.move);
+const distance = (r: BorrowerRow): number | null => {
+  const move = toLiquidation(r);
+  return move === null ? null : Math.abs(move);
+};
+
 export type BorrowerKey = "debt" | "health" | "price" | "distance";
 const VALUE: Record<BorrowerKey, (r: BorrowerRow) => number | null> = {
   debt: (r) => r.debt_usd,
   health: (r) => r.health,
   price: (r) => r.liq_price,
-  distance: (r) => (r.move === null ? null : Math.abs(r.move)),
+  distance,
 };
 
 /** A sorted copy; rows without the value go last either way. */
@@ -321,8 +432,8 @@ export function sortBorrowers<R extends BorrowerRow>(rows: R[], key: BorrowerKey
 }
 
 /** A move in XLM of this much or less liquidates an account that is "near". */
-export const NEAR = 0.1;
-export const isNear = (r: BorrowerRow): boolean => r.move !== null && Math.abs(r.move) <= NEAR;
+const NEAR = 0.1;
+export const isNear = (r: BorrowerRow): boolean => (distance(r) ?? Infinity) <= NEAR;
 
 /** All the rows in one line: accounts, what they owe, the largest account's share of it, and what is near. */
 export function borrowerTotals(rows: BorrowerRow[]): { accounts: number; debtUsd: number; largestShare: number | null; near: { accounts: number; debtUsd: number } } {
@@ -347,6 +458,30 @@ export function holding(book: Record<string, number>, symbols?: Record<string, s
   const [asset, n] = held.reduce((a, b) => (usd(b) > usd(a) || (usd(b) === usd(a) && b[1] > a[1]) ? b : a));
   return `${units(n)} ${symbolOf(asset, symbols)}${held.length > 1 ? ` +${held.length - 1}` : ""}`;
 }
+
+// ─── Activity ─────────────────────────────────────────────────────────────────
+
+/** What a wallet did with one asset in one pool in a UTC day, net. */
+export interface ActivityRow {
+  day: string;
+  /** Its last move that day. */
+  t: number;
+  protocol: string;
+  pool: string;
+  pool_name: string | null;
+  account: string;
+  label: string | null;
+  asset: string;
+  symbol: string | null;
+  action: "deposit" | "withdraw" | "borrow" | "repay";
+  net: number;
+  net_usd: number | null;
+  moves: number;
+  tx_hash: string | null;
+}
+
+const DID: Record<ActivityRow["action"], string> = { deposit: "Deposited", withdraw: "Withdrew", borrow: "Borrowed", repay: "Repaid" };
+export const activityText = (r: ActivityRow): string => `${DID[r.action]} ${units(r.net)} ${r.symbol ?? symbolOf(r.asset)}`;
 
 // ─── Words ────────────────────────────────────────────────────────────────────
 
