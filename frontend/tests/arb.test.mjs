@@ -567,17 +567,20 @@ for (const [venue, { type, fee }] of Object.entries(ROUTERS)) {
 
   test(`${venue}: a route finder that doesn't answer holds the run up for three seconds, no more`, async () => {
     mock.timers.enable({ apis: ["setTimeout"] });
+    let over = false;
     try {
       const { ledger, run } = withRouters({ [venue]: CHEAPER });
       ledger.hang = (call) => {
         if (!call.startsWith(venue)) return false;
-        setImmediate(() => mock.timers.tick(3_000));
+        // Two quotes hang at once: the first tick frees both, and the run may be over before the second.
+        setImmediate(() => over || mock.timers.tick(3_000));
         return true;
       };
       const report = await run();
       assert.equal(report.action, "trade", report.error ?? report.reason);
       assert.equal(report.venue, "sdex");
     } finally {
+      over = true;
       mock.timers.reset();
     }
   });
@@ -709,7 +712,7 @@ test("what the bot authorizes for a real route is what mainnet's own simulation 
 });
 
 test("a route with no room for a minimum of the bot's own is refused", () => {
-  // The route's header points to its minimum with one byte.
+  // The router takes 126 amounts at most: on Dec 23, 2026 mainnet's ran a real route padded to 126 and refused it at 127.
   const { xdr } = StellarSdk;
   const swap = (count) => {
     const entry = (name, val) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val });
@@ -720,10 +723,10 @@ test("a route with no room for a minimum of the bot's own is refused", () => {
     ]);
     return xoxnoSwap({ router: XOXNO.router, user: StellarSdk.Keypair.random().publicKey(), route: route.toXDR("base64"), tokenIn: USDC_SAC, tokenOut: XLM_SAC, amountIn: 1n, minOut: 7n });
   };
-  const args = swap(255).body().invokeHostFunctionOp().hostFunction().invokeContract().args();
+  const args = swap(125).body().invokeHostFunctionOp().hostFunction().invokeContract().args();
   const { amounts, ops } = StellarSdk.scValToNative(xdr.ScVal.fromXDR(StellarSdk.scValToNative(args[2])));
   assert.equal(amounts[ops[3]], 7n);
-  assert.throws(() => swap(256), /route/);
+  assert.throws(() => swap(126), /a form the bot doesn't know/);
 });
 
 // ─── Fee surges ──────────────────────────────────────────────────────────────

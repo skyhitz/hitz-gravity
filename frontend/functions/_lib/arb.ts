@@ -236,6 +236,8 @@ const ROUTER_WITHIN_MS = 3_000;
 const ROUTER_LEEWAY = 3_000_000;
 /** Paths XOXNO may split a swap between: one. At the bot's sizes a split pays no more after its dearer call (ARB_BOT.md). */
 const XOXNO_SPLITS = 1;
+/** Amounts a route may hold for XOXNO's router, the bot's own minimum among them. */
+const XOXNO_AMOUNTS = 126;
 /**
  * What a leg bids to get into a ledger, in stroops: at least this much. The network charges everyone
  * the going rate, usually 100 or 200 stroops, whatever they bid; in a surge, a lower bid waits outside.
@@ -954,7 +956,7 @@ export function xoxnoSwap(swap: RouterSwap & { route: string; tokenOut: string }
   const route = xdr.ScVal.fromXDR(swap.route, "base64");
   const { amounts, assets, ops } = Object.fromEntries((route.map() ?? []).map((entry) => [entry.key().sym().toString(), entry.val()]));
   const [numbers, header] = [amounts.vec() ?? [], ops.bytes()];
-  if (header[0] !== 1 || numbers.length > 255) throw new Error("its route is in a form the bot doesn't know");
+  if (header[0] !== 1 || numbers.length >= XOXNO_AMOUNTS) throw new Error("its route is in a form the bot doesn't know");
   if (StellarSdk.scValToNative((assets.vec() ?? [])[header[2]]) !== swap.tokenOut) throw new Error("its route ends in another token");
   header[3] = numbers.push(i128(swap.minOut)) - 1;
   return routerCall(swap, "execute_strategy", [address(swap.user), i128(swap.amountIn), xdr.ScVal.scvBytes(route.toXDR())]);
