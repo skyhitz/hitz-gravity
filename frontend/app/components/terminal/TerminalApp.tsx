@@ -25,7 +25,7 @@ import {
 import { KeysAndHooks, Pricing, useTerminalSignIn } from "./Account";
 import { AlertsPanel, BooksPanel, FeedPanel, FlowsPanel, LeveragePanel, LiquidationsPanel, OverviewStrip, SdfPanel, SpreadsPanel, TransfersPanel } from "./Panels";
 import { stamp } from "./format";
-import { AuctionsPanel, BorrowersPanel, DefiPanel, LendingPanel } from "./LendingPanels";
+import { OnchainSection } from "./OnchainPanels";
 import { CatalystPanel } from "./CatalystPanel";
 import { ResistanceCard } from "./ResistanceCard";
 
@@ -61,6 +61,9 @@ export default function TerminalApp() {
             <span className="hidden sm:inline text-[10px] font-mono px-1.5 py-0.5 rounded border border-border text-muted">XLM</span>
           </div>
           <div className="flex items-center gap-3">
+            <a href="#onchain" className="hidden md:inline text-xs text-muted hover:text-foreground">
+              On-chain
+            </a>
             <a href="#pricing" className="hidden md:inline text-xs text-muted hover:text-foreground">
               Plans
             </a>
@@ -114,13 +117,7 @@ export default function TerminalApp() {
 
         <CatalystPanel version={version} />
 
-        <div className="grid gap-3 lg:grid-cols-3">
-          <DefiPanel version={version} />
-          <LendingPanel version={version} />
-          <AuctionsPanel version={version} />
-        </div>
-
-        <BorrowersPanel version={version} />
+        <OnchainSection version={version} />
 
         <Pricing plans={plans} me={me} onPaid={refresh} />
 
