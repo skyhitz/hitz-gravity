@@ -302,14 +302,27 @@ export const sumRungs = (at: Omit<Rung, "band">[]): Omit<Rung, "band"> => ({
   accounts: at.reduce((s, r) => s + r.accounts, 0),
 });
 
-const LATE_NAMED = 3;
-/** What a sum over the lenders leaves out, because it was not read for three hours. */
-export function unreadText(late: readonly { name: string }[]): string | null {
-  if (!late.length) return null;
-  const rest = late.length - LATE_NAMED;
-  const names = late.slice(0, LATE_NAMED).map((l) => l.name);
-  return `Without ${listed(rest > 0 ? [...names, `${rest} other${rest === 1 ? "" : "s"}`] : names)}, not read for over 3 hours.`;
+const NAMED = 3;
+/** "A, B, C and 2 others". */
+function someNamed(of: readonly { name: string }[]): string {
+  const rest = of.length - NAMED;
+  const names = of.slice(0, NAMED).map((x) => x.name);
+  return listed(rest > 0 ? [...names, `${rest} other${rest === 1 ? "" : "s"}`] : names);
 }
+
+/** What a sum over the lenders leaves out, because it was not read for three hours. */
+export const unreadText = (late: readonly { name: string }[]): string | null => (late.length ? `Without ${someNamed(late)}, not read for over 3 hours.` : null);
+
+/** Debt in one pool whose borrower is not found yet: what is counted loan by loan leaves it out. */
+export interface Unmatched {
+  name: string;
+  usd: number;
+}
+
+export const unmatchedUsd = (list: readonly Unmatched[] | undefined): number => (list ?? []).reduce((s, u) => s + u.usd, 0);
+
+/** Where that debt is. Undefined: a data worker that does not say it yet. */
+export const unmatchedText = (list: readonly Unmatched[] | undefined): string | null => (list?.length ? `No borrower found yet for ${usd(unmatchedUsd(list))} of the debt, in ${someNamed(list)}.` : null);
 
 /** XLM's price in the newest ladder. */
 export const ladderPrice = (rows: LadderRow[]): number | null => (rows.length ? rows.reduce((a, b) => (b.t > a.t ? b : a)).price : null);

@@ -18,7 +18,7 @@ import { day, pct, price, short, timeUtc, usd, xlm } from "./format";
 import { ActivityPanel } from "./OnchainActivity";
 import { LendersPanel, READ_SPAN_MS } from "./OnchainLenders";
 import { OnchainLeveragePanel, OnchainSummary } from "./OnchainLeverage";
-import { LEVERAGE_FROM, type LateRead, type LeverageAnswer } from "./onchainLeverage";
+import { LEVERAGE_FROM, type LeverageAnswer, type LeverageNow } from "./onchainLeverage";
 import {
   assetsText,
   BAND_TEXT,
@@ -38,6 +38,7 @@ import {
   sumRungs,
   toLiquidation,
   totalTile,
+  unmatchedText,
   unreadText,
   type BorrowerKey,
   type BorrowerRow,
@@ -45,6 +46,7 @@ import {
   type Liquidation,
   type LiquidationsAnswer,
   type PoolInfo,
+  type Unmatched,
 } from "./onchainRows";
 import { Account, Amount, CELL, CELL_FIRST, HEAD, HEAD_FIRST, LabelNote, Labeled, Meter, Note, OnLedger, Stat } from "./onchainUi";
 import { opensWith, planOpens } from "./planReach";
@@ -56,7 +58,7 @@ const DAY_MS = 86_400_000;
 
 const accountsText = (n: number) => (n === 1 ? "1 account" : `${n} accounts`);
 
-export function LadderPanel({ version, late, className }: { version: number; late: readonly LateRead[]; className?: string }) {
+export function LadderPanel({ version, now, className }: { version: number; now: Pick<LeverageNow, "late" | "unmatched"> | null; className?: string }) {
   const res = usePoll<{ rows: LadderRow[] }>("ladder", { resolution: "1h" }, 300_000, version, READ_SPAN_MS);
   return (
     <Panel title="If XLM falls" sub="The debt each fall would liquidate" meta={res?.ok ? res.meta : undefined} className={className}>
@@ -64,14 +66,14 @@ export function LadderPanel({ version, late, className }: { version: number; lat
         {(d) => {
           if (!d.rows.length) return <p className="text-xs text-muted">No borrower was read in the last 12 hours.</p>;
           const ladder = rungs(d.rows);
-          const now = ladderPrice(d.rows);
+          const at = ladderPrice(d.rows);
           const near = sumRungs(ladder.filter((r) => r.band <= 10));
           const far = sumRungs(ladder.filter((r) => r.band > 10));
           const rise = rungs(d.rows, "short");
           const riseAll = sumRungs(rise);
           const riseNear = sumRungs(rise.filter((r) => r.band <= 10));
           const top = Math.max(1, ...ladder.map((r) => r.debtUsd));
-          const unread = unreadText(late);
+          const missing = now ? [unreadText(now.late), unmatchedText(now.unmatched)].filter((m) => m !== null).join(" ") : "";
           return (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
@@ -109,7 +111,7 @@ export function LadderPanel({ version, late, className }: { version: number; lat
                       <th scope="row" className="whitespace-nowrap py-1.5 text-left font-mono text-[11px] font-normal">
                         {BAND_TEXT[r.band]}
                       </th>
-                      <td className="whitespace-nowrap py-1.5 pl-3 text-right font-mono text-[11px] tabular-nums text-muted">{bandPrice(now, r.band)}</td>
+                      <td className="whitespace-nowrap py-1.5 pl-3 text-right font-mono text-[11px] tabular-nums text-muted">{bandPrice(at, r.band)}</td>
                       <td className="relative py-1.5 pl-3">
                         {r.debtUsd ? (
                           <span aria-hidden className={`block h-2.5 min-w-[2px] rounded-r-[4px] ${r.band <= 10 ? "bg-red" : "bg-accent"}`} style={{ width: `${(r.debtUsd / top) * 100}%` }} />
@@ -129,7 +131,7 @@ export function LadderPanel({ version, late, className }: { version: number; lat
                 </tbody>
               </table>
               <Note>
-                Debt backed by XLM at every lender, from XLM at {price(now)}.{unread ? ` ${unread}` : ""}
+                Debt backed by XLM at every lender, from XLM at {price(at)}.{missing ? ` ${missing}` : ""}
               </Note>
               {riseAll.debtUsd ? (
                 <Note>
@@ -429,13 +431,13 @@ const MoveMeter = ({ r }: { r: BorrowerRow }) => <Meter share={Math.abs(toLiquid
 const atPrice = (r: BorrowerRow) => (r.liq_price === null ? null : `at ${price(r.liq_price)}`);
 
 export function BorrowersPanel({ version }: { version: number }) {
-  const res = usePoll<{ rows: BorrowerRow[]; pools?: PoolInfo[]; symbols?: Record<string, string>; prices?: Record<string, number> }>("borrowers", { limit: BORROWERS_READ }, 600_000, version);
+  const res = usePoll<{ rows: BorrowerRow[]; pools?: PoolInfo[]; unmatched?: Unmatched[]; symbols?: Record<string, string>; prices?: Record<string, number> }>("borrowers", { limit: BORROWERS_READ }, 600_000, version);
   const [sort, setSort] = useState<{ key: BorrowerKey; desc: boolean }>({ key: "debt", desc: true });
   const [all, setAll] = useState(false);
   // The same column again turns the order around; another starts with its most telling end.
   const by = (key: BorrowerKey) => () => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: SORTS.find((x) => x.key === key)!.desc }));
   return (
-    <Panel title="Borrowers" sub="What each account owes, and what would liquidate it" meta={res?.ok ? res.meta : undefined}>
+    <Panel title="Borrowers" sub="Each loan, and what would liquidate it" meta={res?.ok ? res.meta : undefined}>
       <Body res={res} what="The borrower map: each account's debt and liquidation price">
         {(d) => {
           if (!d.rows.length) return <p className="text-xs text-muted">No borrower recorded yet.</p>;
@@ -449,6 +451,7 @@ export function BorrowersPanel({ version }: { version: number }) {
           const collateral = (r: BorrowerRow) => <Side value={r.collateral_usd} holds={holding(r.collateral ?? {}, d.symbols, d.prices)} />;
           const debt = (r: BorrowerRow) => <Side value={r.debt_usd} holds={holding(r.debt ?? {}, d.symbols, d.prices)} />;
           const keyOf = (r: BorrowerRow) => `${r.pool}-${r.account}-${r.position ?? ""}`;
+          const unmatched = unmatchedText(d.unmatched);
           return (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -457,6 +460,7 @@ export function BorrowersPanel({ version }: { version: number }) {
                 <Stat label="Largest account" value={shareText(t.largestShare)} sub="of what they owe" />
                 <Stat label="Within 10%" value={t.near.debtUsd ? usd(t.near.debtUsd) : "$0"} sub={`${accountsText(t.near.accounts)} near liquidation`} />
               </div>
+              {unmatched ? <Note>{unmatched} It is not listed here.</Note> : null}
 
               <table className="hidden w-full md:table">
                 <thead>
@@ -634,7 +638,7 @@ export function OnchainSection({ version, plan, plans, isPlanKnown }: {
       ) : null}
       <div className="grid gap-3 xl:grid-cols-3">
         <OnchainLiquidationsPanel res={liquidations} isBeside={opens("ladder")} className={wide("ladder")} />
-        {opens("ladder") ? <LadderPanel version={version} late={leverage?.ok ? leverage.data.now.late : []} /> : null}
+        {opens("ladder") ? <LadderPanel version={version} now={leverage?.ok ? leverage.data.now : null} /> : null}
       </div>
       {opens("borrowers") ? <BorrowersPanel version={version} /> : null}
       <DefiPanel res={map} />

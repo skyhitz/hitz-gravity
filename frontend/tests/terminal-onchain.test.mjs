@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { units, usd } from "../app/components/terminal/format.ts";
 import {
   accountText, activityWords, assetsText, BAND_TEXT, bandPrice, borrowerTotals, byDay, explorerUrl, gapText, holding, isNear, ladderPrice, lenderGroups, lenderNotes, lenders, lenderTotals, liquidationLine, minutesText,
-  movesText, poolHistory, poolHolds, pricedRows, rungs, sortBorrowers, shareText, splitAssets, splitDust, splitLenders, sumRungs, toLiquidation, totalTile, unreadText,
+  movesText, poolHistory, poolHolds, pricedRows, rungs, sortBorrowers, shareText, splitAssets, splitDust, splitLenders, sumRungs, toLiquidation, totalTile, unmatchedText, unreadText,
 } from "../app/components/terminal/onchainRows.ts";
 
 const HOUR = 3_600_000;
@@ -172,6 +172,15 @@ test("the ladder: what it leaves out is named, and nothing is said when it leave
   assert.equal(unreadText([late("Templar")]), "Without Templar, not read for over 3 hours.");
   assert.equal(unreadText([late("Templar"), late("XOXNO")]), "Without Templar and XOXNO, not read for over 3 hours.");
   assert.equal(unreadText(["A", "B", "C", "D", "E"].map(late)), "Without A, B, C and 2 others, not read for over 3 hours.");
+});
+
+test("debt whose borrower is not found yet is said, with where it is: no loan by loan figure has it", () => {
+  const some = (name, usd) => ({ name, usd });
+  assert.equal(unmatchedText([]), null);
+  assert.equal(unmatchedText(undefined), null); // a data worker that does not say it yet
+  assert.equal(unmatchedText([some("Precept USPC/USDC", 2_700_000)]), "No borrower found yet for $2.7M of the debt, in Precept USPC/USDC.");
+  assert.equal(unmatchedText([some("Precept USPC/USDC", 2_700_000), some("BLNT Fixed", 298_000)]), "No borrower found yet for $3.0M of the debt, in Precept USPC/USDC and BLNT Fixed.");
+  assert.equal(unmatchedText(["A", "B", "C", "D"].map((n) => some(n, 1_000))), "No borrower found yet for $4.0k of the debt, in A, B, C and 1 other.");
 });
 
 test("the ladder: XLM's price at the end of each band", () => {

@@ -6,9 +6,9 @@
  * Pure and erasable TypeScript, run in Node by tests/terminal-leverage.test.mjs. House style: no em-dashes.
  */
 import { day, dayYear, listed, pct, stamp, units, usd } from "./format.ts";
-import { shareText, totalTile, type LiquidationTotal } from "./onchainRows.ts";
+import { shareText, totalTile, unmatchedUsd, type LiquidationTotal, type Unmatched } from "./onchainRows.ts";
 import { rangeStart } from "./sdfRange.ts";
-import { denseDays, paneValue, type Pane } from "./timePanes.ts";
+import { denseDays, paneValue, runs, type Pane } from "./timePanes.ts";
 
 /** Debt by what liquidates it: a fall in XLM (long), a rise (short), or neither (other). In dollars. */
 export interface LeverageDay {
@@ -52,6 +52,8 @@ export interface LeverageNow {
   near_xlm_usd: number;
   liquidated_7d: { count: number; sold_usd: number; repaid_usd: number };
   late: LateRead[];
+  /** In borrowed_usd alone: the rest here is counted loan by loan. */
+  unmatched?: Unmatched[];
 }
 
 export interface Zenex {
@@ -150,8 +152,9 @@ export function lateLines(late: readonly LateRead[]): string[] {
 
 /** What the lines leave out: the debt by what would liquidate it. */
 export function sidesText(now: LeverageNow): string {
-  const other = now.other_usd ? ` XLM does not decide the other ${dollars(now.other_usd)}: it is borrowed against assets such as BTC and tokenized funds.` : "";
-  return `A fall in XLM would liquidate ${dollars(now.long_usd)} of the debt, a rise ${dollars(now.short_usd)}.${other}`;
+  const unmatched = unmatchedUsd(now.unmatched);
+  const other = now.other_usd ? ` XLM does not decide ${unmatched ? "another" : "the other"} ${dollars(now.other_usd)}: it is borrowed against assets such as BTC and tokenized funds.` : "";
+  return `A fall in XLM would liquidate ${dollars(now.long_usd)} of the debt, a rise ${dollars(now.short_usd)}.${other}${unmatched ? ` No borrower is found yet for ${usd(unmatched)}.` : ""}`;
 }
 
 export const zenexText = (z: Zenex | null): string | null =>
@@ -230,6 +233,17 @@ function joinedText(first: string, since: readonly Since[]): string | null {
 
 /** Debt read earlier than its day is worth a word from this share of the day's debt. */
 const LATE_SHARE = 0.01;
+
+/** A few nights the data worker missed are a gap in the lines; more is history it has not loaded yet. */
+const MISSED_DAYS = 3;
+
+/** The longest stretch of the days shown with no record yet. */
+export function loadingText(days: readonly string[], rows: readonly LeverageDay[]): string | null {
+  const recorded = new Set(rows.map((r) => r.day));
+  const [gap] = runs(days.map((d) => (recorded.has(d) ? null : 1))).sort((a, b) => b.to - b.from - (a.to - a.from));
+  if (!gap || gap.to - gap.from < MISSED_DAYS) return null;
+  return `Not recorded yet: ${span(days[gap.from], days[gap.to])}. The history fills in from its oldest day.`;
+}
 
 /** What to know about the days shown: `marked` changes how a line reads, `more` is how it is counted. */
 export function leverageNotes(rows: readonly LeverageDay[], since: readonly Since[], rates: readonly RateDay[]): { marked: string[]; more: string[] } {

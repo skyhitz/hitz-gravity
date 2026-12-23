@@ -16,6 +16,7 @@ import {
   leverageNotes,
   leverageTable,
   leverageView,
+  loadingText,
   sidesText,
   summaryTiles,
   zenexText,
@@ -23,7 +24,7 @@ import {
   type LeverageRangeKey,
 } from "./onchainLeverage";
 import type { DefiAnswer } from "./defiSeries";
-import type { LiquidationsAnswer } from "./onchainRows";
+import { unmatchedText, type LiquidationsAnswer } from "./onchainRows";
 import { LabelNote, Note, Stat } from "./onchainUi";
 import { furtherPlan } from "./planReach";
 import { cutByPlan } from "./sdfRange";
@@ -51,6 +52,7 @@ export function OnchainSummary({ leverage, map, liquidations, waiting, further }
   const all = now ? summaryTiles(now) : [];
   const week = liquidations?.ok ? liquidations.data.totals?.find((t) => t.days === 7) : undefined;
   const tiles = all.length ? all : freeTiles(map?.ok ? map.data : null, week);
+  const unmatched = unmatchedText(now?.unmatched);
   if (waiting || (!tiles.length && (map === null || liquidations === null))) return <div className="shimmer h-24 rounded-lg" />;
   if (!tiles.length) return null;
   const from = all.length ? leverage : liquidations?.ok ? liquidations : map;
@@ -75,11 +77,12 @@ export function OnchainSummary({ leverage, map, liquidations, waiting, further }
           </p>
         ) : null}
       </div>
-      {all.length && (now!.late.length || now!.top_label) ? (
+      {all.length && (now!.late.length || unmatched || now!.top_label) ? (
         <div className="space-y-1 px-3 pb-3">
           {lateLines(now!.late).map((line) => (
             <Note key={line}>{line}</Note>
           ))}
+          {unmatched ? <Note>{unmatched} Only the total borrowed counts it.</Note> : null}
           <LabelNote labels={[now!.top_label]} />
         </div>
       ) : null}
@@ -140,16 +143,18 @@ export function OnchainLeveragePanel({ res, plans }: { res: Result<LeverageAnswe
     </>
   ) : null;
   return (
-    <Panel title="On-chain leverage" sub="Loans that XLM's price decides, by day, beside the perpetuals" meta={res?.ok ? res.meta : undefined} controls={controls}>
+    <Panel title="On-chain leverage" sub="By day, beside the perpetuals" meta={res?.ok ? res.meta : undefined} controls={controls}>
       <Body res={res} what="On-chain leverage by day">
         {(d, m) => {
           if (!view?.days.length) return <p className="text-xs text-muted">No day recorded yet: the history is being loaded.</p>;
           const shown = d.rows.filter((r) => r.day >= view.days[0]);
           const { marked, more } = leverageNotes(shown, d.since, d.rates);
           const zenex = zenexText(d.zenex);
+          const loading = loadingText(view.days, d.rows);
           return (
             <div className="gap-6 space-y-4 xl:grid xl:grid-cols-[minmax(0,1fr)_260px] xl:space-y-0">
               <div className="min-w-0 space-y-2">
+                {loading ? <Note>{loading}</Note> : null}
                 {asTable ? <LeverageTable view={view} /> : <TimePanes days={view.days} panes={view.panes} label="On-chain leverage by day" />}
                 {cutByPlan(d.rows, days, m) ? <PlanCut plan={m.plan} since={dayYear(d.rows[0].day)} further={furtherPlan(plans, m.plan, "daily_days")} /> : null}
               </div>
@@ -159,14 +164,16 @@ export function OnchainLeveragePanel({ res, plans }: { res: Result<LeverageAnswe
                 {marked.map((n) => (
                   <Note key={n}>{n}</Note>
                 ))}
-                <details className="text-[11px] leading-snug text-muted">
-                  <summary className="cursor-pointer hover:text-foreground">How this is counted</summary>
-                  <div className="mt-1.5 space-y-1.5">
-                    {more.map((n) => (
-                      <p key={n}>{n}</p>
-                    ))}
-                  </div>
-                </details>
+                {more.length ? (
+                  <details className="text-[11px] leading-snug text-muted">
+                    <summary className="cursor-pointer hover:text-foreground">How this is counted</summary>
+                    <div className="mt-1.5 space-y-1.5">
+                      {more.map((n) => (
+                        <p key={n}>{n}</p>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
               </div>
             </div>
           );

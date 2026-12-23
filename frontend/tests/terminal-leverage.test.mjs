@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { freeTiles, lateLines, LEVERAGE_FROM, LEVERAGE_RANGES, leverageNotes, leverageTable, leverageView, sidesText, summaryTiles, trailingMean, zenexText } from "../app/components/terminal/onchainLeverage.ts";
+import { freeTiles, lateLines, LEVERAGE_FROM, LEVERAGE_RANGES, leverageNotes, loadingText, leverageTable, leverageView, sidesText, summaryTiles, trailingMean, zenexText } from "../app/components/terminal/onchainLeverage.ts";
 import { denseDays, indexAt, lastKnown, paneDomain, paneTicks, paneValue, runs, tickText } from "../app/components/terminal/timePanes.ts";
 
 const T = Date.UTC(2026, 11, 23, 3, 6);
@@ -68,6 +68,11 @@ test("who decides the debt: XLM falling, XLM rising, or neither", () => {
     "A fall in XLM would liquidate $13.9M of the debt, a rise $118.0k. XLM does not decide the other $11.3M: it is borrowed against assets such as BTC and tokenized funds.",
   );
   assert.equal(sidesText(now({ other_usd: 0 })), "A fall in XLM would liquidate $13.9M of the debt, a rise $118.0k.");
+  // With a borrower not found yet, the three are not all of it.
+  assert.equal(
+    sidesText(now({ other_usd: 8_300_000, unmatched: [{ name: "Precept USPC/USDC", usd: 2_700_000 }, { name: "BLNT Fixed", usd: 298_000 }] })),
+    "A fall in XLM would liquidate $13.9M of the debt, a rise $118.0k. XLM does not decide another $8.3M: it is borrowed against assets such as BTC and tokenized funds. No borrower is found yet for $3.0M.",
+  );
 });
 
 test("Zenex in one line, and nothing when it was not read today", () => {
@@ -163,6 +168,19 @@ test("days that count a lender as last read before them say how much of the debt
   assert.deepEqual(noted([day("2026-12-25", { long_usd: 13e6, late_usd: 900 })]), []); // too little to change a line
 });
 
+test("days with no record yet are said while the history loads, a missed night or two is not", () => {
+  const days = denseDays("2025-12-23", "2026-12-22");
+  const rows = (from, to) => denseDays(from, to).map((d) => day(d));
+  // The history loads its oldest days first: at first none of the last year is there, then part of it.
+  assert.equal(loadingText(days, rows("2024-05-03", "2024-08-08")), "Not recorded yet: Dec 23, 2025 to Dec 22, 2026. The history fills in from its oldest day.");
+  assert.equal(loadingText(days, rows("2024-05-03", "2026-03-14")), "Not recorded yet: Mar 15 to Dec 22, 2026. The history fills in from its oldest day.");
+  // The night's own row comes before the history has reached it.
+  assert.equal(loadingText(days, [...rows("2024-05-03", "2026-03-14"), day("2026-12-22")]), "Not recorded yet: Mar 15 to Dec 21, 2026. The history fills in from its oldest day.");
+  assert.equal(loadingText(days, rows("2024-05-03", "2026-12-22")), null);
+  assert.equal(loadingText(days, rows("2024-05-03", "2026-12-19")), null); // three nights missed: a gap in the lines says it
+  assert.equal(loadingText([], []), null);
+});
+
 test("funding says from when it is recorded, when that is inside the range", () => {
   const rates = [{ day: "2026-10-22", usdc_apr: 0.1, funding_apr: null }, { day: "2026-10-23", usdc_apr: 0.1, funding_apr: 0.05 }];
   assert.equal(leverageNotes([day("2026-01-01"), day("2026-12-22")], [], rates).more.at(-1), "The cost of USDC and the funding are 7-day averages; funding is recorded since Oct 23, 2026.");
@@ -200,8 +218,8 @@ test("a value and an axis label read in dollars or in percent a year, with the d
   assert.equal(tickText(0.1 + 0.2, "rate"), "30%");
 });
 
-test("at rest a chart reads the last day its first line has a value", () => {
-  assert.deepEqual([[1, 2, null], [null], [], [3]].map(lastKnown), [1, 0, 0, 0]);
+test("at rest a chart reads the last day its first line has a value, or the last day when it has none", () => {
+  assert.deepEqual([[1, 2, null], [null], [], [3], [null, null, null]].map(lastKnown), [1, 0, 0, 0, 2]);
 });
 
 test("the pointer finds the nearest day, and stays on the chart", () => {

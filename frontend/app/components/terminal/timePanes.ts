@@ -69,8 +69,11 @@ export function paneTicks([lo, hi]: readonly [number, number], count: number): n
 /** The day at `x` on a plot `width` wide with `n` days, the first at its left edge and the last at its right. */
 export const indexAt = (x: number, width: number, n: number): number => (n < 2 ? 0 : Math.min(n - 1, Math.max(0, Math.round((x / width) * (n - 1)))));
 
-/** The last day with a value: what a chart reads at rest. */
-export const lastKnown = (values: readonly (number | null)[]): number => Math.max(0, values.findLastIndex((v) => v !== null));
+/** The last day with a value, or the last day of all: what a chart reads at rest. */
+export const lastKnown = (values: readonly (number | null)[]): number => {
+  const known = values.findLastIndex((v) => v !== null);
+  return Math.max(0, known < 0 ? values.length - 1 : known);
+};
 
 /** A value in words. */
 export const paneValue = (v: number | null, unit: Pane["unit"]): string => (v === null ? "n/a" : unit === "rate" ? pct(v * 100, 1, false) : v ? usd(v) : "$0");
