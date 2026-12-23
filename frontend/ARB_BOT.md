@@ -64,10 +64,14 @@ main pool would have paid more for one.
   and without it the run goes on with the SDEX.
 
 There is no aggregator in between. Soroswap's needs a key and takes 0.1% of
-every swap, about twice what the SDEX's spread costs the bot. Other pools were
-checked too: Soroswap's own and Phoenix's beat both markets in 1% of those
-quotes, all of them for small trades, and SushiSwap's XLM/USDC pool, which
-charges 0.3%, would have paid more for none of the 53 trades.
+every swap, about twice what the SDEX's spread costs the bot. XOXNO's needs no
+key, and its router took no fee from swaps made without a partner. But its
+routes pay about what Aquarius's do: 0.02% more than Aquarius's main pool
+alone, at the median of its 51 XLM/USDC swaps of Dec 16 to 22, 2026. That
+would have won 2 of the bot's 53 trades, worth under 1% of that week's profit.
+The pools an aggregator adds change little: Soroswap's and Phoenix's beat both
+markets in 1% of the quotes above, and on the 53 trades neither Soroswap's nor
+SushiSwap's would have paid more once.
 
 ### Why the market leg goes first
 
