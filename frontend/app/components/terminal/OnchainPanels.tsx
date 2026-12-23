@@ -128,8 +128,9 @@ const rate = (apr: number | null) => (apr === null ? "n/a" : pct(apr * 100, 2, f
 function PoolButton({ lender, open, onToggle }: { lender: Lender; open: boolean; onToggle: () => void }) {
   return (
     <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-accent">
-      <span aria-hidden className={`shrink-0 text-[9px] text-muted transition-transform ${open ? "rotate-90" : ""}`}>
-        ▶
+      {/* U+25B8, not U+25B6: iPhones draw that one as an emoji button. */}
+      <span aria-hidden className={`shrink-0 text-[13px] leading-none text-muted transition-transform ${open ? "rotate-90" : ""}`}>
+        ▸
       </span>
       <span className="truncate">{lender.name}</span>
       <StatusTag status={lender.status} />
