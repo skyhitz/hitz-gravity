@@ -17,12 +17,14 @@ export type Dataset =
   | "alerts"
   | "labels"
   | "status"
-  // On-chain lending and the Stellar DeFi map (the data worker's src/services/terminalLending.ts).
+  // On-chain lending and the Stellar DeFi map (the data worker's src/services/terminalLending.ts and terminalOnchain.ts).
   | "defi"
   | "lending"
   | "ladder"
   | "auctions"
   | "borrowers"
+  | "onchain_leverage"
+  | "activity"
   // The XLM catalyst calendar (the data worker's src/services/terminalCatalysts.ts).
   | "catalysts"
   // The line of least resistance: XLM's daily call, what carries it and its full record (the data worker's
@@ -67,7 +69,7 @@ export interface Plan {
 }
 
 const BASE: readonly Dataset[] = ["resistance", "overview", "spreads", "liquidations", "flows", "transfers", "alerts", "status", "defi", "auctions", "catalysts"];
-const LIVE: readonly Dataset[] = [...BASE, "liquidation_feed", "leverage", "books", "sdf", "lending", "ladder"];
+const LIVE: readonly Dataset[] = [...BASE, "liquidation_feed", "leverage", "books", "sdf", "lending", "ladder", "onchain_leverage", "activity"];
 
 export const PLANS: Record<PlanId, Plan> = {
   free: {
@@ -83,7 +85,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "Whale and exchange flows by day, the last 30 days",
       "Transfers of 50M+ XLM",
       "The alert feed, an hour behind",
-      "The Stellar DeFi map by day (Blend and the DEXs so far), the last 30 days",
+      "The Stellar DeFi map by day (Blend, BLNT, Templar and XOXNO, with the DEXs), the last 30 days",
       "On-chain liquidations, an hour behind",
       "The catalyst calendar: upgrades, Meridian, filings and announcements, an hour behind",
     ],
@@ -112,7 +114,8 @@ export const PLANS: Record<PlanId, Plan> = {
       "Every Bybit and OKX liquidation as it happens",
       "Open interest, funding, accounts long, order books",
       "SDF's supply to exchanges and its pace",
-      "On-chain lending: Blend's debt, rates and the liquidation ladder",
+      "On-chain lending: every pool's debt and rates at Blend, BLNT, Templar and XOXNO, and the liquidation ladder",
+      "On-chain leverage by day, with and without the largest wallet, and large deposits, withdrawals, loans and repayments",
       "Transfers of 10M+ XLM, labeled",
       "Alerts to 2 webhooks (Discord, Slack or your server), each call and each outcome included",
     ],
@@ -163,8 +166,8 @@ export const PLANS: Record<PlanId, Plan> = {
       "Everything in Pro",
       "All history at every resolution",
       "The labeled wallet book: exchanges, SDF, custodians, whales",
-      "Every Blend borrower, with collateral, debt and liquidation price",
-      "Blend liquidations since 2024, with who filled each one",
+      "Every borrower at Blend, BLNT, Templar and XOXNO, with collateral, debt and liquidation price",
+      "Who bought in each on-chain liquidation, since 2024",
       "Transfers of 1M+ XLM",
       "API keys (10), 1,200 requests a minute, 1,000,000 a day",
       "Alerts to 20 webhooks",

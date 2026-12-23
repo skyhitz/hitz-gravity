@@ -1,10 +1,12 @@
 // The HITZ Terminal's plans, prices, billing and plan gate (functions/_lib/terminal/).
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { TERMINAL_ENDPOINTS } from "../app/lib/terminal.ts";
 import { cheapestWith, PERIOD_MS, PLANS, priceUsd, publicPlans } from "../functions/_lib/terminal/plans.ts";
 import { planAt, planWith } from "../functions/_lib/terminal/billing.ts";
-import { gate } from "../functions/_lib/terminal/gate.ts";
+import { DATASETS, gate } from "../functions/_lib/terminal/gate.ts";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 10, 13, 12, 0, 0);
@@ -172,6 +174,53 @@ test("lending datasets: liquidation totals reach a week on Free, and since 2024 
   assert.deepEqual(["free", "trader", "pro", "institutional"].map((p) => gate(PLANS[p], "auctions", {}, T0).args.totals), ["week", "all", "all", "all"]);
 });
 
+test("lending datasets: on-chain leverage and activity open with Trader", () => {
+  for (const ds of ["onchain_leverage", "activity"]) {
+    const g = gate(PLANS.free, ds, {}, T0);
+    assert.deepEqual([g.ok, g.status, g.code, g.upgrade], [false, 403, "plan_required", "trader"], ds);
+    assert.deepEqual(["trader", "pro", "institutional"].map((p) => PLANS[p].datasets.includes(ds)), [true, true, true], ds);
+  }
+  // By day, as far back as each plan's daily history.
+  const ask = (plan) => gate(PLANS[plan], "onchain_leverage", { from: "2024-05-01" }, T0);
+  assert.equal(ask("trader").method, "terminalOnchainLeverage");
+  assert.deepEqual(ask("trader").args, { fromDay: new Date(T0 - 365 * DAY).toISOString().slice(0, 10) });
+  assert.equal(ask("trader").meta.limited.length, 1);
+  assert.deepEqual(ask("pro").args, { fromDay: "2024-05-01" });
+});
+
+test("lending datasets: activity is a week unless asked, by the plan's reach, from $10,000", () => {
+  const g = gate(PLANS.trader, "activity", {}, T0);
+  assert.equal(g.method, "terminalActivity");
+  assert.deepEqual(g.args, { fromMs: T0 - 7 * DAY, toMs: T0, limit: 100, minUsd: 10_000 });
+  assert.equal(g.meta.limited, undefined);
+  const far = gate(PLANS.trader, "activity", { from: "2026-01-01", min_usd: "250000", limit: "900" }, T0);
+  assert.deepEqual(far.args, { fromMs: T0 - 90 * DAY, toMs: T0, limit: 500, minUsd: 250_000 });
+  // Smaller moves are kept, not listed: the answer says so.
+  const small = gate(PLANS.institutional, "activity", { min_usd: "500" }, T0);
+  assert.equal(small.args.minUsd, 10_000);
+  assert.match(small.meta.limited.join(), /\$10,000/);
+  assert.equal(gate(PLANS.pro, "activity", { min_usd: "abc" }, T0).args.minUsd, 10_000);
+});
+
+test("lending datasets: lending takes one pool, on Stellar or on NEAR", () => {
+  const v21 = "CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO";
+  for (const pool of [v21, "xlm-usdc-1.v1.templar.near"]) assert.equal(gate(PLANS.trader, "lending", { pool }, T0).args.pool, pool);
+  assert.ok(!("pool" in gate(PLANS.trader, "lending", { pool: "" }, T0).args));
+  for (const pool of ["Fixed", "GCTSFIICPYZW2R6HWA25IWDHQYSFBJJUAXVYHGUQ7K64G54ZQ6OOJUF6", "a.near' OR 1=1", "x", ".near", "a..near", "a".repeat(65)]) {
+    const g = gate(PLANS.trader, "lending", { pool }, T0);
+    assert.deepEqual([g.ok, g.status, g.code], [false, 400, "invalid_pool"], pool);
+  }
+});
+
+test("every dataset is in the page's API list, in auth.md and in the README", () => {
+  const listed = TERMINAL_ENDPOINTS.map(([route]) => route.match(/^GET \/data\/(\w+)/)[1]);
+  assert.deepEqual([...listed].sort(), [...DATASETS].sort());
+  for (const file of ["../public/auth.md", "../README.md"]) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.deepEqual(DATASETS.filter((ds) => !text.includes(`\`${ds}\``)), [], file);
+  }
+});
+
 test("lending datasets: the plans say what they add", () => {
   const shown = Object.fromEntries(publicPlans().map((p) => [p.id, p]));
   assert.ok(shown.free.datasets.includes("defi") && shown.free.datasets.includes("auctions"));
@@ -181,16 +230,15 @@ test("lending datasets: the plans say what they add", () => {
   assert.ok(shown.institutional.features.some((f) => /borrower/i.test(f)));
 });
 
-test("lending datasets: the copy promises only the lenders measured so far (Blend)", () => {
+test("lending datasets: the copy names the lenders it measures, and claims no others", () => {
   const lines = publicPlans().flatMap((p) => p.features);
-  const borrowers = lines.filter((f) => /borrower/i.test(f));
-  assert.ok(borrowers.length > 0 && borrowers.every((f) => /Blend/.test(f)), borrowers.join(" | "));
-  assert.ok(!lines.some((f) => /every on-chain borrower/i.test(f)));
-  const map = lines.find((f) => /DeFi map/.test(f));
-  assert.match(map ?? "", /Blend/);
-});
-
-test("lending datasets: the DeFi map's copy names what it measures", () => {
-  const map = publicPlans().flatMap((p) => p.features).find((f) => /DeFi map/.test(f));
-  assert.match(map ?? "", /Blend and the DEXs/);
+  const measured = /Blend, BLNT, Templar and XOXNO/;
+  for (const what of [/borrower/i, /^On-chain lending/, /DeFi map/]) {
+    const own = lines.filter((f) => what.test(f));
+    assert.ok(own.length > 0 && own.every((f) => measured.test(f)), `${what}: ${own.join(" | ")}`);
+  }
+  assert.ok(!lines.some((f) => /every on-chain borrower|every lender on Stellar/i.test(f)));
+  const trader = publicPlans().find((p) => p.id === "trader").features.join("\n");
+  assert.match(trader, /On-chain leverage by day/);
+  assert.match(trader, /deposits, withdrawals, loans and repayments/);
 });

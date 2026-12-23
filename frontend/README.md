@@ -343,7 +343,7 @@ data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
 | Method | Path | What it does |
 | ------ | ---- | ------------ |
 | GET  | `/api/terminal/plans` | Plans, prices, what each sees (public) |
-| GET  | `/api/terminal/data/<dataset>` | `resistance`, `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status`, `defi`, `lending`, `ladder`, `auctions`, `borrowers`, `catalysts` |
+| GET  | `/api/terminal/data/<dataset>` | `resistance`, `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status`, `defi`, `lending`, `ladder`, `auctions`, `borrowers`, `onchain_leverage`, `activity`, `catalysts` |
 | GET  | `/api/terminal/me` | The caller's plan, keys, webhooks, payments |
 | POST | `/api/terminal/auth/challenge`, `/auth/verify`, `/auth/logout` | Wallet sign-in |
 | POST | `/api/terminal/checkout`, `/checkout/confirm` | Pay for a plan |
