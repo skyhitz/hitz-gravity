@@ -9,12 +9,13 @@
 //
 // Every action lands in D1 (`arb_runs`), the last run in KV (`arb:last`). The
 // guards stop bad luck from compounding: a 24-hour pause after three round
-// trips in a day stopped halfway, a realized loss, or an hour of failing
-// runs; and a message to the operator (once a day per kind) for those, for
-// low funds and for a key that isn't the account's.
+// trips in a day stopped halfway, a realized loss (what failed legs cost
+// included), or an hour of failing runs; and a message to the operator (once
+// a day per kind) for those, for low funds and for a key that isn't the
+// account's.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DEFAULTS, runOnce, type ArbReport, type Io } from "./arb.ts";
+import { DEFAULTS, runOnce, type ArbReport, type Io, type RouterConfig, type Venue } from "./arb.ts";
 
 export interface BotVars {
   /** "off" | "dry-run" | "live" (anything else runs dry). */
@@ -24,11 +25,18 @@ export interface BotVars {
   /** Its key. Live mode needs it and refuses a key for another account. */
   secret?: string;
   rpcUrl: string;
+  /** More Soroban RPC servers, comma-separated, asked when the first doesn't answer. */
+  backupRpcUrls?: string;
   horizonUrl: string;
   networkPassphrase: string;
   vault: string;
   hitz: string;
   usdcIssuer: string;
+  /** The bot's other markets, next to the SDEX: each one's route finder and its router contract. One is used only with both. */
+  aquariusApi?: string;
+  aquariusRouter?: string;
+  xoxnoApi?: string;
+  xoxnoRouter?: string;
   /** Optional overrides of the bot's defaults (numbers as strings). */
   minProfitXlm?: string;
   maxTradeXlm?: string;
@@ -50,7 +58,7 @@ const PAUSE_KEY = "arb:paused";
 const ERRORS_KEY = "arb:errors";
 const DAY_S = 86_400;
 
-/** Pause when the last 24 hours of finished trades lost more than this, in XLM. */
+/** Pause when the last 24 hours lost more than this, in XLM: trades, and the fees of legs that led to none. */
 const LOSS_LIMIT_XLM = -2;
 /** ...or this many round trips stopped after their first leg in 24 hours. */
 const INCOMPLETE_LIMIT = 3;
@@ -78,6 +86,12 @@ function settingsOf(vars: BotVars) {
     maxTradeXlm: maxTradeXlm > 0 ? maxTradeXlm : DEFAULTS.maxTradeXlm,
     feeBufferXlm: DEFAULTS.feeBufferXlm,
   };
+}
+
+function routerOf(finder = "", contract = ""): RouterConfig | undefined {
+  const api = finder.trim().replace(/\/$/, "");
+  const router = contract.trim();
+  return api && StellarSdk.StrKey.isValidContract(router) ? { api, router } : undefined;
 }
 
 const modeOf = (vars: BotVars) => (vars.mode ?? "off").trim().toLowerCase();
@@ -109,11 +123,14 @@ export async function runBot(deps: BotDeps, vars: BotVars): Promise<Record<strin
 
   const report = await runOnce({
     rpcUrl: vars.rpcUrl,
+    backupRpcUrls: (vars.backupRpcUrls ?? "").split(",").map((url) => url.trim()).filter(Boolean),
     horizonUrl: vars.horizonUrl.replace(/\/$/, ""),
     networkPassphrase: vars.networkPassphrase,
     vault: vars.vault,
     hitz: vars.hitz,
     usdcIssuer: vars.usdcIssuer,
+    aquarius: routerOf(vars.aquariusApi, vars.aquariusRouter),
+    xoxno: routerOf(vars.xoxnoApi, vars.xoxnoRouter),
     address,
     keypair,
     live: keypair !== undefined,
@@ -127,6 +144,7 @@ export async function runBot(deps: BotDeps, vars: BotVars): Promise<Record<strin
   return {
     action: report.action,
     mode: report.mode,
+    venue: report.venue,
     gapPct: report.gapPct,
     reason: report.reason,
     error: report.error,
@@ -146,7 +164,7 @@ async function record(deps: BotDeps, report: ArbReport): Promise<void> {
     previous?.action === report.action &&
     (previous.error ?? previous.reason) === (report.error ?? report.reason);
   if (repeated) return;
-  // A profit is logged when it happened, or as the plan of a dry run: never for a leg that failed.
+  // What the run earned or cost, or what a dry run planned to earn; empty when nothing was charged.
   const profit = report.profitXlm ?? (report.action === "would-trade" ? report.plan?.profitXlm : undefined);
   await deps.db
     .prepare(
@@ -187,13 +205,12 @@ async function guard(deps: BotDeps, vars: BotVars, report: ArbReport): Promise<v
   }
   if (report.mode !== "live") return;
 
-  // Losses and round trips stopped halfway over the last 24 hours.
-  if (report.action === "trade" || report.action === "trade-incomplete") {
+  // Losses and round trips stopped halfway over the last 24 hours, after every run that sent something.
+  if (report.hedgeLeg) {
     const since = new Date(nowMs(deps) - DAY_S * 1000).toISOString();
     const row = await deps.db
       .prepare(
-        `SELECT COALESCE(SUM(CASE WHEN action = 'trade' THEN profit_xlm END), 0) AS pnl,
-                COALESCE(SUM(CASE WHEN action = 'trade-incomplete' THEN 1 ELSE 0 END), 0) AS incomplete
+        `SELECT COALESCE(SUM(profit_xlm), 0) AS pnl, COALESCE(SUM(action = 'trade-incomplete'), 0) AS incomplete
          FROM arb_runs WHERE mode = 'live' AND at >= ?1`
       )
       .bind(since)
@@ -243,7 +260,11 @@ interface Row {
   gap_pct: number | null;
   vault_tx: string | null;
   hedge_tx: string | null;
+  venue: Venue | null;
 }
+
+/** Actions with a market leg. Before Dec 2026 they didn't say where: there was only the SDEX. */
+const MARKET_ACTIONS = new Set(["trade", "trade-incomplete", "missed", "rebalance", "would-trade"]);
 
 export async function botStatus(deps: BotDeps, vars: BotVars) {
   const address = botAddress(vars.address);
@@ -257,15 +278,16 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     deps.kv.get(PAUSE_KEY),
     deps.db
       .prepare(
-        `SELECT at, mode, action, sell, amount_in, vault_out, hedge_out, profit_xlm, gap_pct, vault_tx, hedge_tx
+        `SELECT at, mode, action, sell, amount_in, vault_out, hedge_out, profit_xlm, gap_pct, vault_tx, hedge_tx,
+                json_extract(report, '$.venue') AS venue
          FROM arb_runs ORDER BY id DESC LIMIT 20`
       )
       .all<Row>(),
     ...windows.map(([, seconds]) =>
       deps.db
         .prepare(
-          `SELECT COUNT(*) AS trades, COALESCE(SUM(profit_xlm), 0) AS profit_xlm
-           FROM arb_runs WHERE mode = 'live' AND action = 'trade' AND at >= ?1`
+          `SELECT COALESCE(SUM(action = 'trade'), 0) AS trades, COALESCE(SUM(profit_xlm), 0) AS profit_xlm
+           FROM arb_runs WHERE mode = 'live' AND at >= ?1`
         )
         .bind(seconds === null ? "" : new Date(now - seconds * 1000).toISOString())
         .first<{ trades: number; profit_xlm: number }>()
@@ -279,9 +301,10 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     mode,
     paused: paused ?? null,
     strategy:
-      "Trades the HITZ Sovereign Vault's XLM/USDC rate back to the Stellar DEX: when the vault pays more for XLM than the DEX, " +
-      "it buys XLM on the DEX and sells it into the vault for the USDC it spent (and the mirror image). The DEX leg goes first and " +
-      "must return more than the vault leg sells; the vault leg must pay back what the DEX leg spent. Own funds, the same fees as everyone.",
+      "Trades the HITZ Sovereign Vault's XLM/USDC rate back to the market's: when the vault pays more for XLM than it costs on the " +
+      "Stellar DEX, on Aquarius or through XOXNO's aggregator, it buys XLM on the one that sells it for the least after fees and sells " +
+      "it into the vault for the USDC it spent (and the mirror image). The market leg goes first and must return more than the vault leg sells; the vault leg must " +
+      "pay back what the market leg spent. Own funds, the same fees as everyone.",
     source: "https://github.com/skyhitz/hitz-gravity/blob/main/frontend/functions/_lib/arb.ts",
     docs: "https://docs.skyhitz.io/vault/arbitrage-bot",
     settings: { min_profit_xlm: settings.minProfitXlm, min_profit_bps: settings.minProfitBps, max_trade_xlm: settings.maxTradeXlm },
@@ -294,6 +317,8 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
           gap_pct: last.gapPct ?? null,
           vault_rate: last.vaultRate ?? null,
           sdex: last.market ?? null,
+          aquarius: last.aquarius ?? null,
+          xoxno: last.xoxno ?? null,
           balances: last.balances ?? null,
         }
       : null,
@@ -302,6 +327,7 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     ),
     recent: (recent.results ?? []).map((r) => ({
       ...r,
+      venue: r.venue ?? (MARKET_ACTIONS.has(r.action) ? "sdex" : null),
       vault_tx: tx(r.vault_tx),
       hedge_tx: tx(r.hedge_tx),
     })),

@@ -118,6 +118,8 @@ EMAIL_FROM = "noreply@skyhitz.io"
 EMAIL_FROM_NAME = "HITZ"
 HITZ_CONTRACT_ID = "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU"
 RPC_URL = "https://soroban-rpc.mainnet.stellar.gateway.fm"
+# More public Soroban RPC servers, comma-separated: the arbitrage bot moves to the next when one doesn't answer.
+RPC_BACKUP_URLS = "https://mainnet.sorobanrpc.com,https://rpc.lightsail.network"
 HORIZON_URL = "https://horizon.stellar.org"
 NETWORK_PASSPHRASE = "Public Global Stellar Network ; September 2015"
 # Gateway guards (functions/_lib/stellar.ts, limits.ts). Email accounts are
@@ -150,6 +152,13 @@ USDC_ISSUER = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
 # largest trade, default "150").
 ARB_BOT_MODE = "live"
 ARB_BOT_ADDRESS = "GDZACFEQZNHDEH4K3RQQWQNXZ5RIT4SNNJZJG6BROYNWMU567HT6BASD"
+# The bot's markets next to the SDEX: each one's route finder (public, no key) and its router contract.
+# Remove either line of a pair to leave that market out. Aquarius (https://docs.aqua.network):
+AQUARIUS_API = "https://amm-api.aqua.network/api/external/v1"
+AQUARIUS_ROUTER = "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK"
+# XOXNO's aggregator (https://xoxno.com/docs/stellar-aggregator/overview; its router: /api/v1/config):
+XOXNO_API = "https://stellar-swap.xoxno.com/api/v1"
+XOXNO_ROUTER = "CCVENFSVCBYDHVOACFZXMNNYVOZ3LKXPZYU5LUI4N7KTXOKRVYD7F3TR"
 # HITZ Terminal payments (functions/_lib/terminal/) send the HITZ they buy to the treasury: the token's
 # admin, a registered pool, unless TERMINAL_TREASURY names another registered pool. Checked on chain
 # before every checkout; payments pause if it is not a registered pool.

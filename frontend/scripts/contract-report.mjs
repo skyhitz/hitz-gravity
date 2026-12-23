@@ -1136,16 +1136,16 @@ async function generateReport(yyyymm = currentYM()) {
     const since = bot.firstLive >= startISO ? `went live on ${bot.firstLive.slice(0, 10)}` : `has run live since ${bot.firstLive.slice(0, 10)}`;
     push(
       `Skyhitz's open-source bot (\`${shortAddr(ARB_BOT)}\`, \`frontend/ARB_BOT.md\`) ${since}. It keeps the vault's XLM/USDC rate ` +
-        "in line with the Stellar DEX: when the vault pays more for one asset than the DEX does, it buys that asset on the DEX and " +
-        "sells it into the vault. Its vault legs swap one asset for another through HITZ inside the vault, so they count among the " +
+        "in line with the market: when the vault pays more for one asset than it costs on the Stellar DEX, on Aquarius or through XOXNO's aggregator, it buys " +
+        "the asset there and sells it into the vault. Its vault legs swap one asset for another through HITZ inside the vault, so they count among the " +
         "vault's swaps above and never appear among the HITZ transfers."
     );
     push("");
     push("| | |");
     push("|---|---|");
     push(`| Round trips completed | ${bot.trades} |`);
-    push(`| Stopped after the DEX leg (the vault leg didn't run) | ${bot.incomplete} |`);
-    push(`| Missed (the DEX leg didn't fill) | ${bot.missed} |`);
+    push(`| Stopped after the market leg (the vault leg didn't run) | ${bot.incomplete} |`);
+    push(`| Missed (the market leg didn't fill) | ${bot.missed} |`);
     push(`| Rebalances | ${bot.rebalances} |`);
     if (bot.setups) push(`| Setup steps | ${bot.setups} |`);
     push(`| Errors | ${bot.errors} |`);
@@ -1153,7 +1153,7 @@ async function generateReport(yyyymm = currentYM()) {
       .map(([asset, s]) => `${fmtUnits(s.amount, 4)} ${asset} in ${s.trips} trip${s.trips === 1 ? "" : "s"}`)
       .join(", ");
     push(`| Sold into the vault | ${sold || "nothing"} |`);
-    push(`| Profit after network fees | ${bot.profitXlm.toFixed(4)} XLM |`);
+    push(`| Profit after network fees, failed legs' included | ${bot.profitXlm.toFixed(4)} XLM |`);
     if (bot.medianGapPct !== null) {
       push(
         `| The vault's rate off the DEX when it traded | ${bot.medianGapPct.toFixed(2)}% at the median, ${bot.maxGapPct.toFixed(2)}% at most |`

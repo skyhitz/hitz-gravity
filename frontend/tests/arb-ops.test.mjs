@@ -10,7 +10,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { botStatus, runBot } from "../functions/_lib/arb-ops.ts";
 import { testDb } from "./helpers/d1.mjs";
 import { fakeKv } from "./helpers/kv.mjs";
-import { HITZ, makeLedger, PASSPHRASE, units, USDC_ISSUER, USDC_SAC, VAULT, XLM_SAC } from "./helpers/ledger.mjs";
+import { AQUARIUS, HITZ, makeLedger, PASSPHRASE, units, USDC_ISSUER, USDC_SAC, VAULT, XLM_SAC, XOXNO } from "./helpers/ledger.mjs";
 
 /** The SDEX on Nov 11, 2026: the vault paid 5.9% more for XLM. */
 const SDEX = { bid: 0.1503063, ask: 0.150481 };
@@ -114,6 +114,57 @@ test("switched off, or without a valid address, nothing runs", async () => {
   }
 });
 
+test("the backup RPC servers in the settings carry a run the first one can't", async () => {
+  const w = setup();
+  w.ledger.fail = (call) => (call.startsWith("rpc ") ? 522 : undefined);
+  assert.equal((await w.run()).action, "error");
+  assert.equal((await w.run({ backupRpcUrls: "" })).action, "error");
+  const summary = await w.run({ backupRpcUrls: " https://rpc2.test , " });
+  assert.equal(summary.action, "trade", summary.error ?? summary.reason);
+});
+
+test("Aquarius and XOXNO are markets when the settings name their route finder and their router, and only then", async () => {
+  for (const [venue, { api, router }] of Object.entries({ aquarius: AQUARIUS, xoxno: XOXNO })) {
+    const vars = (a, r) => ({ [`${venue}Api`]: a, [`${venue}Router`]: r });
+    for (const [over, used] of [[vars(api, router), true], [vars(`${api}/ `, router), true], [vars(api), false], [vars(undefined, router), false], [vars(api, "G123"), false], [{}, false]]) {
+      const w = setup();
+      w.ledger.aquarius = w.ledger.xoxno = { bid: 0.1497, ask: 0.1499 };
+      const summary = await w.run(over);
+      assert.equal(summary.action, "trade", summary.error ?? summary.reason);
+      assert.equal(summary.venue, used ? venue : "sdex", JSON.stringify(over));
+      const status = await botStatus(w.deps, w.vars(over));
+      assert.equal(status.recent[0].venue, summary.venue);
+      assert.deepEqual({ aquarius: status.last_run.aquarius, xoxno: status.last_run.xoxno }, { aquarius: null, xoxno: null, ...(used && { [venue]: { bid: 0.1497, ask: 0.1499 } }) });
+    }
+  }
+});
+
+test("a router that takes the money and pays nothing costs one trade: the loss pauses the bot", async () => {
+  for (const [venue, { api, router }] of Object.entries({ aquarius: AQUARIUS, xoxno: XOXNO })) {
+    const w = setup();
+    w.ledger[venue] = { bid: 0.1497, ask: 0.1499 };
+    w.ledger.onSubmit = () => {
+      w.ledger[venue].keeps = 1;
+    };
+    const settings = { [`${venue}Api`]: api, [`${venue}Router`]: router };
+    await w.run(settings);
+    const [row] = w.rows();
+    assert.ok(row.profit_xlm < -15, `${venue}: logged ${row.profit_xlm} XLM`);
+    assert.match((await w.run(settings)).skipped, /paused/);
+    assert.equal(w.ledger.submitted.length, 2);
+    assert.equal(w.mails.length, 1);
+  }
+});
+
+test("runs logged before Aquarius read as the SDEX's", async () => {
+  const w = setup({ sdex: IN_LINE });
+  w.logged("setup");
+  w.logged("trade", { profit: 0.5 });
+  w.logged("rebalance");
+  w.logged("error");
+  assert.deepEqual((await botStatus(w.deps, w.vars())).recent.map((r) => [r.action, r.venue]), [["error", null], ["rebalance", "sdex"], ["trade", "sdex"], ["setup", null]]);
+});
+
 test("live without the key runs as a dry run and says why", async () => {
   const w = setup();
   const summary = await w.run({ secret: undefined });
@@ -174,7 +225,7 @@ test("every buy-back that misses is logged, with its transaction", async () => {
   assert.deepEqual(rows.map((r) => r.action), ["missed", "missed"]);
   assert.deepEqual(rows.map((r) => r.hedge_tx), w.ledger.submitted.map((e) => e.hash));
   assert.deepEqual(rows.map((r) => r.vault_tx), [null, null]);
-  assert.deepEqual(rows.map((r) => r.profit_xlm), [null, null]);
+  assert.deepEqual(rows.map((r) => r.profit_xlm), [-0.00001, -0.00001], "each cost its fee");
 });
 
 // ─── Guards ──────────────────────────────────────────────────────────────────
@@ -221,6 +272,20 @@ test("a day's realized loss beyond 2 XLM pauses the bot", async () => {
   w.logged("trade", { profit: -2.4 });
   assert.equal((await w.run()).action, "trade"); // +0.35 XLM: the day stands at -2.05
   assert.match(await w.deps.kv.get("arb:paused"), /-2\.05/);
+  assert.equal(w.mails.length, 1);
+});
+
+test("what failed legs cost counts toward the day's loss", async () => {
+  const w = setup();
+  w.logged("missed", { profit: -1.6 });
+  w.logged("trade-incomplete", { profit: -0.38 });
+  w.logged("missed", { profit: -5, secondsAgo: 25 * 3600 });
+  w.logged("missed", { profit: -5, mode: "dry-run" });
+  // One more that fails in a surge, charged 0.05 XLM: the day stands at -2.03.
+  w.ledger.surge = () => 500_000n;
+  w.ledger.onSubmit = () => (w.ledger.sdex = { bid: 0.1548, ask: 0.155 });
+  assert.equal((await w.run()).action, "missed");
+  assert.match(await w.deps.kv.get("arb:paused"), /-2\.03/);
   assert.equal(w.mails.length, 1);
 });
 
@@ -308,18 +373,19 @@ test("the status shows the account, the mode, the last run, totals and recent ac
   assert.equal(JSON.stringify(status).includes(w.keypair.secret()), false);
 });
 
-test("totals count finished live trades only, each in its window", async () => {
+test("totals count the finished live trades, and all that live runs earned and cost, each in its window", async () => {
   const w = setup({ sdex: IN_LINE });
   w.logged("trade", { secondsAgo: 3600, profit: 0.5 });
   w.logged("trade", { secondsAgo: 3 * 86_400, profit: 0.25 });
   w.logged("trade", { secondsAgo: 30 * 86_400, profit: 1 });
   w.logged("trade", { secondsAgo: 60, mode: "dry-run", profit: 9 });
   w.logged("would-trade", { secondsAgo: 60, mode: "dry-run", profit: 9 });
-  w.logged("trade-incomplete", { secondsAgo: 60 });
-  w.logged("missed", { secondsAgo: 60 });
+  w.logged("trade-incomplete", { secondsAgo: 60, profit: -0.002 });
+  w.logged("missed", { secondsAgo: 2 * 86_400, profit: -0.05 });
+  w.logged("missed", { secondsAgo: 60 }); // never landed: nothing charged
   const status = await botStatus(w.deps, w.vars());
-  assert.deepEqual(status.totals, { "24h": { trades: 1, profit_xlm: 0.5 }, "7d": { trades: 2, profit_xlm: 0.75 }, all: { trades: 3, profit_xlm: 1.75 } });
-  assert.equal(status.recent.length, 7);
+  assert.deepEqual(status.totals, { "24h": { trades: 1, profit_xlm: 0.498 }, "7d": { trades: 2, profit_xlm: 0.698 }, all: { trades: 3, profit_xlm: 1.698 } });
+  assert.equal(status.recent.length, 8);
   assert.equal(status.last_run, null);
 });
 

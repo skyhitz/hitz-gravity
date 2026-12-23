@@ -165,7 +165,7 @@ export function openapi(env: Env) {
           operationId: "getBot",
           summary: "Skyhitz's own arbitrage bot",
           description:
-            "The account Skyhitz trades the vault from (against the Stellar DEX), its mode, last run, totals and recent actions.",
+            "The account Skyhitz trades the vault from (against the Stellar DEX, Aquarius and XOXNO's aggregator), its mode, last run, totals and recent actions.",
           responses: { "200": json({ type: "object" }, "The bot's status.") },
         },
       },

@@ -358,3 +358,48 @@ export function inputForOutput(
   }
   return hi;
 }
+
+/** A purchase of HITZ in two swaps, in the order to make them. */
+export interface SplitPurchase {
+  parts: { asset: string; amountIn: bigint; amountOut: bigint }[];
+  /** HITZ from both. */
+  amountOut: bigint;
+}
+
+/**
+ * The same purchase of HITZ paid part in `asset`, part in another one. A large purchase through one pool
+ * pushes it away from the others and pays a fee of up to 10% for that; two smaller ones, through two
+ * pools, keep them in line. Tries every other asset, shares in steps of 5% and both orders, and returns
+ * what pays out the most. The two parts are worth `amountIn` at the vault's own rate. Null without a
+ * second pool or with too little to share; whether it beats a single swap is for the caller to check.
+ */
+export function splitPurchase(pools: readonly Pool[], asset: string, amountIn: bigint, now: bigint, hitz = HITZ): SplitPurchase | null {
+  let best: SplitPurchase | null = null;
+  if (!pools.some((p) => p.asset === asset && seeded(p))) return null;
+  for (const second of pools) {
+    if (second.asset === asset || !seeded(second)) continue;
+    const perUnit = rate(pools, asset, second.asset);
+    for (let twentieths = 1n; twentieths < 20n; twentieths++) {
+      const moved = (amountIn * twentieths) / 20n;
+      const kept = { asset, amountIn: amountIn - moved };
+      const other = { asset: second.asset, amountIn: (moved * perUnit) / ONE };
+      for (const order of [[kept, other], [other, kept]]) {
+        try {
+          const split: SplitPurchase = { parts: [], amountOut: 0n };
+          let state = pools;
+          for (const part of order) {
+            const r = swap(state, part.asset, hitz, part.amountIn, now, hitz);
+            state = r.pools;
+            split.parts.push({ ...part, amountOut: r.amountOut });
+            split.amountOut += r.amountOut;
+          }
+          if (!best || split.amountOut > best.amountOut) best = split;
+        } catch (err) {
+          // A part too small to swap: another share may do.
+          if (!(err instanceof VaultMathError)) throw err;
+        }
+      }
+    }
+  }
+  return best;
+}

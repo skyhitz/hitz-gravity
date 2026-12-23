@@ -9,7 +9,7 @@ Every page is also published as plain markdown at the links below, and all of th
 - [Overview](https://docs.skyhitz.io/index.md): contracts, addresses and the model in one paragraph
 - [Whitepaper](https://docs.skyhitz.io/whitepaper.md): how HITZ Protocol provides liquidity without mercenary LPs or oracles, the vault's fee, the Event Horizon, admin powers and known limits
 - [Integrating the vault](https://docs.skyhitz.io/vault/integration.md): calls, errors, the fee math, events, arbitrage, calling from a contract or an account
-- [Arbitrage bot](https://docs.skyhitz.io/vault/arbitrage-bot.md): the vault/DEX arbitrage Skyhitz runs, and how to run your own copy
+- [Arbitrage bot](https://docs.skyhitz.io/vault/arbitrage-bot.md): the arbitrage Skyhitz runs between the vault and the Stellar DEX, Aquarius or XOXNO's aggregator, and how to run your own copy
 - [Security review](https://docs.skyhitz.io/security/audit.md): findings and status for the token and the vault
 - [Legal disclosure](https://docs.skyhitz.io/legal.md)
 

@@ -41,6 +41,8 @@ export interface Env {
   EMAIL_FROM_NAME: string;
   HITZ_CONTRACT_ID: string;
   RPC_URL: string;
+  // More Soroban RPC servers, comma-separated. The arbitrage bot asks them when RPC_URL doesn't answer.
+  RPC_BACKUP_URLS?: string;
   HORIZON_URL: string;
   NETWORK_PASSPHRASE: string;
 
@@ -81,6 +83,11 @@ export interface Env {
   ARB_BOT_MODE?: string;
   ARB_BOT_ADDRESS?: string;
   ARB_BOT_SECRET?: string;
+  /** The bot's markets next to the SDEX, Aquarius and XOXNO's aggregator: each one's route finder and router contract. One is used only with both. */
+  AQUARIUS_API?: string;
+  AQUARIUS_ROUTER?: string;
+  XOXNO_API?: string;
+  XOXNO_ROUTER?: string;
   /** Optional overrides of the bot's defaults (numbers as strings). */
   ARB_BOT_MIN_PROFIT_XLM?: string;
   ARB_BOT_MAX_TRADE_XLM?: string;

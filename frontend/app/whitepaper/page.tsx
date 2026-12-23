@@ -317,9 +317,10 @@ export default function Whitepaper() {
               <ExternalLink href={`${GITHUB}/frontend/ARB_BOT.md`}>open-source bot</ExternalLink>{" "}
               that does it every five minutes from a public account (
               <ExternalLink href="https://skyhitz.io/api/v1/bot">/api/v1/bot</ExternalLink>
-              ), paying the same fees as everyone. It buys on the Stellar DEX the
-              asset the vault overpays for, then sells it into the vault, with
-              on-chain minimums on both legs.
+              ), paying the same fees as everyone. It buys the asset the vault
+              overpays for wherever it is cheapest (the Stellar DEX, Aquarius or
+              the pools XOXNO&apos;s aggregator finds), then sells it into the
+              vault, with on-chain minimums on both legs.
             </p>
             <p>
               Replayed on the Stellar DEX&apos;s real prices from June 12 to

@@ -41,7 +41,7 @@ export const FAQS: Faq[] = [
     id: "swap-fee",
     question: "What does a swap cost?",
     answer:
-      "Each hop through a pool pays 1% when the vault is calm. The fee rises exponentially, up to 10%, while a trade leaves one asset dislocated against another, and falls back to 1% on its own with a 2-hour time constant. HITZ to XLM or USDC is one hop. XLM to USDC is two hops through HITZ in one call. The fee stays in the pool it was taken from, so the liquidity compounds. The swap screen shows the fee before you sign.",
+      "Each hop through a pool pays 1% when the vault is calm. The fee rises exponentially, up to 10%, while a trade leaves one asset dislocated against another, and falls back to 1% on its own with a 2-hour time constant. HITZ to XLM or USDC is one hop. XLM to USDC is two hops through HITZ in one call. The fee stays in the pool it was taken from, so the liquidity compounds. The swap screen shows the fee before you sign, and when a purchase of HITZ is large enough to push its pool out of line, it offers to split it in two swaps, one with each asset, for a lower fee.",
     more: { label: "The fee math", href: "https://docs.skyhitz.io/vault/integration" },
   },
   {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Run the vault ↔ SDEX arbitrage bot yourself: the same code Skyhitz runs in
+// Run the vault's arbitrage bot yourself: the same code Skyhitz runs in
 // its Worker cron (functions/_lib/arb.ts). Strategy: ../ARB_BOT.md.
 //
 // From frontend/ (after `pnpm install`), with Node 22.6 or later:
@@ -16,23 +16,30 @@
 //   --every <seconds>   keep running at this interval (default: run once)
 //   --min-profit <xlm>  smallest profit worth a trade, after fees (default 0.02)
 //   --max-trade <xlm>   largest trade, in XLM or its USDC value (default 150)
-// Environment: ARB_BOT_SECRET, RPC_URL, HORIZON_URL.
+// Environment: ARB_BOT_SECRET, RPC_URL (one Soroban RPC server, or several
+// separated by commas: the next is asked when one doesn't answer), HORIZON_URL.
 //
 // The account needs XLM. A live run adds the USDC trustline if it is missing
-// and converts half the XLM to USDC on the SDEX, since a round trip uses
-// both: it buys back on the SDEX the asset the vault overpays for, then
-// sells it into the vault.
+// and converts half the XLM to USDC on the market, since a round trip uses
+// both: it buys back on the SDEX, on Aquarius or through XOXNO's aggregator
+// the asset the vault overpays for, then sells it into the vault.
 
 import { Keypair } from "@stellar/stellar-sdk";
 import { DEFAULTS, runOnce } from "../functions/_lib/arb.ts";
 
+const RPC_URLS = "https://soroban-rpc.mainnet.stellar.gateway.fm,https://mainnet.sorobanrpc.com,https://rpc.lightsail.network";
+const [rpcUrl, ...backupRpcUrls] = (process.env.RPC_URL ?? RPC_URLS).split(",").map((url) => url.trim()).filter(Boolean);
+
 const MAINNET = {
-  rpcUrl: process.env.RPC_URL ?? "https://soroban-rpc.mainnet.stellar.gateway.fm",
+  rpcUrl,
+  backupRpcUrls,
   horizonUrl: (process.env.HORIZON_URL ?? "https://horizon.stellar.org").replace(/\/$/, ""),
   networkPassphrase: "Public Global Stellar Network ; September 2015",
   vault: "CDEISYZM526FZJ4PDWNVKD7UHXFO4ATT46K47YTUQAOLWZQV64ANNBWU",
   hitz: "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU",
   usdcIssuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+  aquarius: { api: "https://amm-api.aqua.network/api/external/v1", router: "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK" },
+  xoxno: { api: "https://stellar-swap.xoxno.com/api/v1", router: "CCVENFSVCBYDHVOACFZXMNNYVOZ3LKXPZYU5LUI4N7KTXOKRVYD7F3TR" },
 };
 
 function option(name) {
