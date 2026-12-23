@@ -32,6 +32,8 @@ import { ResistanceCard } from "./ResistanceCard";
 export default function TerminalApp() {
   const { publicKey, connectionType } = useWallet();
   const [me, setMe] = useState<Me | null>(null);
+  /** The first answer to "who is this" came, or failed: `me` is null in between and after a failure. */
+  const [isMeAnswered, setIsMeAnswered] = useState(false);
   const [plans, setPlans] = useState<PublicPlan[] | null>(null);
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
@@ -41,7 +43,11 @@ export default function TerminalApp() {
     api.plans().then(setPlans).catch(() => setPlans([]));
   }, []);
   useEffect(() => {
-    api.me().then(setMe).catch(() => setMe(null));
+    api
+      .me()
+      .then(setMe)
+      .catch(() => setMe(null))
+      .finally(() => setIsMeAnswered(true));
   }, [version, publicKey, connectionType]);
 
   const paid = !!me && me.plan !== "free";
@@ -117,7 +123,7 @@ export default function TerminalApp() {
 
         <CatalystPanel version={version} />
 
-        <OnchainSection version={version} />
+        <OnchainSection version={version} plan={me?.plan ?? null} plans={plans} isPlanKnown={isMeAnswered && plans !== null} />
 
         <Pricing plans={plans} me={me} onPaid={refresh} />
 

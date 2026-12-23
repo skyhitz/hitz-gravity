@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comparableTotals } from "../app/components/terminal/defiSeries.ts";
+import { comparableTotals, heldView, joinedLate, joinedText } from "../app/components/terminal/defiSeries.ts";
 
 const row = (day, protocol, held_usd) => ({ day, protocol, held_usd });
 const at = (day) => Date.parse(`${day}T00:00:00Z`) / 1000;
@@ -57,4 +57,44 @@ test("days on which a listed protocol was short of a pool are left out, and name
   assert.equal(comparableTotals([row("2026-12-10", "aquarius-stellar", 5)], [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-22" }]).short, null);
   assert.deepEqual(comparableTotals(rows).points.length, 4);
   assert.equal(comparableTotals(rows, undefined).short, null);
+});
+
+test("the chart breaks where days are left out, and never draws a line across them", () => {
+  const view = heldView([[at("2026-12-08"), 99], [at("2026-12-09"), 100], [at("2026-12-12"), 95]]);
+  assert.deepEqual(view.days, ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]);
+  assert.deepEqual(view.panes.map((p) => [p.unit, p.series.map((s) => [s.name, s.values])]), [["usd", [["Held", [99, 100, null, null, 95]]]]]);
+  assert.deepEqual(heldView([]), { days: [], panes: [] });
+});
+
+// ─── Protocols that joined the map lately ────────────────────────────────────
+
+const days = (from, n) => Array.from({ length: n }, (_, i) => new Date(Date.parse(`${from}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10));
+const map = [
+  ...days("2026-11-28", 26).map((d) => row(d, "blend-pools-v2", 90)),
+  ...days("2026-11-29", 25).map((d) => row(d, "aquarius-stellar", 30)), // a day later: the line starts there, as before
+  ...days("2026-12-22", 2).map((d) => ({ ...row(d, "templar-lending", 10), name: "Templar Lending" })),
+  ...days("2026-12-23", 1).map((d) => ({ ...row(d, "xoxno-lending", 1), name: "XOXNO Lending" })),
+];
+
+test("a protocol that joined over a week in stays out of the line, which goes on without it", () => {
+  const late = joinedLate(map);
+  assert.deepEqual(late, [{ protocol: "templar-lending", name: "Templar Lending", from: "2026-12-22", held: 10 }, { protocol: "xoxno-lending", name: "XOXNO Lending", from: "2026-12-23", held: 1 }]);
+  const line = comparableTotals(map.filter((r) => !late.some((l) => l.protocol === r.protocol)));
+  assert.equal(line.points.length, 25);
+  assert.deepEqual(new Set(line.points.map(([, v]) => v)), new Set([120]));
+});
+
+test("it joins the line once the window starts within a week of its first day", () => {
+  assert.deepEqual(joinedLate(map.filter((r) => r.day >= "2026-12-15")), [{ protocol: "xoxno-lending", name: "XOXNO Lending", from: "2026-12-23", held: 1 }]);
+  assert.deepEqual(joinedLate(map.filter((r) => r.day >= "2026-12-16")), []);
+  assert.deepEqual(joinedLate([]), []);
+});
+
+test("what the line leaves out is named with its dollars", () => {
+  assert.equal(joinedText([]), null);
+  assert.equal(joinedText([{ protocol: "t", name: "Templar Lending", from: "2026-12-23", held: 10_519_740 }]), "The line leaves out Templar Lending ($10.5M), measured since Dec 23, 2026.");
+  assert.equal(
+    joinedText([{ protocol: "t", name: "Templar Lending", from: "2026-12-23", held: 10_519_740 }, { protocol: "p", name: "Templar Precept", from: "2026-12-23", held: 3_598_551 }, { protocol: "x", name: "XOXNO Lending", from: "2026-12-24", held: 125_774 }]),
+    "The line leaves out Templar Lending, Templar Precept and XOXNO Lending ($14.2M together), measured since Dec 23, 2026 or later.",
+  );
 });

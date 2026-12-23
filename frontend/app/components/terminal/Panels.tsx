@@ -66,15 +66,15 @@ export function usePollState<T>(
   return { res: state?.res ?? null, current: state?.id === id };
 }
 
-export function usePoll<T>(dataset: string, params: Record<string, string | number | undefined>, everyMs: number, version: number, spanMs?: number): Result<T> | null {
-  return usePollState<T>(dataset, params, everyMs, version, spanMs).res;
+export function usePoll<T>(dataset: string, params: Record<string, string | number | undefined>, everyMs: number, version: number, spanMs?: number, enabled = true): Result<T> | null {
+  return usePollState<T>(dataset, params, everyMs, version, spanMs, enabled).res;
 }
 
 // ─── Frame ────────────────────────────────────────────────────────────────────
 
 const PLAN_NAME: Record<PlanId, string> = { free: "Free", trader: "Trader", pro: "Pro", institutional: "Institutional" };
 
-function DelayBadge({ meta }: { meta?: Meta }) {
+export function DelayBadge({ meta }: { meta?: Meta }) {
   if (!meta) return null;
   if (meta.delayed_by_minutes > 0) return <span className="shrink-0 whitespace-nowrap text-[10px] px-1.5 py-0.5 rounded bg-orange/15 text-orange font-mono">{meta.delayed_by_minutes}m DELAY</span>;
   return <span className="shrink-0 whitespace-nowrap text-[10px] px-1.5 py-0.5 rounded bg-green/15 text-green font-mono">LIVE</span>;
@@ -106,7 +106,7 @@ export function Panel({ title, sub, meta, controls, children, className = "" }: 
  * The line under a chart whose window the viewer's plan cut short, naming the plan that reaches further
  * back (from the plan table: planReach.ts).
  */
-function PlanCut({ plan, since, further }: { plan: PlanId; since: string; further: { name: string; all: boolean } | null }) {
+export function PlanCut({ plan, since, further }: { plan: PlanId; since: string; further: { name: string; all: boolean } | null }) {
   return (
     <p className="text-[11px] text-muted">
       The {PLAN_NAME[plan]} plan reaches back to {since}.{further ? ` ${further.name} and up ${further.all ? "see the full history" : "reach further back"}.` : ""}{" "}
@@ -762,7 +762,7 @@ const KIND: Record<string, string> = {
 export function AlertsPanel({ version }: { version: number }) {
   const res = usePoll<{ alerts: Alert[] }>("alerts", { limit: 50 }, 30_000, version);
   return (
-    <Panel title="Alerts" sub="Deposits, withdrawals, SDF, liquidation bursts, spread spikes" meta={res?.ok ? res.meta : undefined}>
+    <Panel title="Alerts" sub="Deposits, withdrawals, SDF, liquidations, spreads, on-chain moves" meta={res?.ok ? res.meta : undefined}>
       <Body res={res} what="Alerts">
         {(d) =>
           d.alerts.length ? (
@@ -770,7 +770,7 @@ export function AlertsPanel({ version }: { version: number }) {
               {d.alerts.map((a) => (
                 <li key={a.id} className="py-1.5">
                   <div className="flex justify-between gap-2 font-mono text-[11px]">
-                    <span className={KIND[a.kind] ?? "text-muted"}>{a.kind.replace(/_/g, " ")}</span>
+                    <span className={KIND[a.kind] ?? "text-muted"}>{a.kind.replace("onchain", "on-chain").replace(/_/g, " ")}</span>
                     <span className="text-muted">{stamp(a.at)}</span>
                   </div>
                   <p className="text-foreground leading-snug">{a.title}</p>

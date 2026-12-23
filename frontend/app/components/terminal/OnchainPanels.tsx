@@ -1,17 +1,24 @@
 "use client";
 /**
- * The HITZ Terminal's on-chain section: the lending pools, what a fall in XLM would liquidate, each liquidation,
- * the Stellar DeFi map and the borrowers. The data worker measures all of it from the Stellar ledger; the numbers
- * and words behind the cards are in onchainRows.ts. A dataset the visitor's plan lacks shows the plan that opens
- * it. Nothing here decides access; the server does.
+ * The HITZ Terminal's on-chain section, top to bottom: its figures, on-chain leverage (OnchainLeverage.tsx), the lenders
+ * (OnchainLenders.tsx) beside what wallets did (OnchainActivity.tsx), the liquidations beside the liquidation ladder,
+ * the borrowers, and the Stellar DeFi map. The data worker measures all of it from the ledgers; the numbers and words
+ * are in onchainRows.ts, onchainLeverage.ts and defiSeries.ts.
+ *
+ * A part the visitor's plan does not open asks for nothing and is named at the end, with the plan that opens it. That is
+ * read from the plan table: nothing here decides access, the server does.
  *
  * House style: no em-dashes.
  */
-import { Fragment, useState, type ReactNode } from "react";
-import { TimeSeriesChart } from "../TimeSeriesChart";
+import { useState } from "react";
+import type { PlanId, PublicPlan, Result } from "../../lib/terminal";
 import { Body, Panel, usePoll } from "./Panels";
-import { comparableTotals, type ShortDays } from "./defiSeries";
-import { day, pct, price, short, timeUtc, units, usd, xlm } from "./format";
+import { comparableTotals, heldView, joinedLate, joinedText, type DefiAnswer } from "./defiSeries";
+import { day, pct, price, short, timeUtc, usd, xlm } from "./format";
+import { ActivityPanel } from "./OnchainActivity";
+import { LendersPanel, READ_SPAN_MS } from "./OnchainLenders";
+import { OnchainLeveragePanel, OnchainSummary } from "./OnchainLeverage";
+import { LEVERAGE_FROM, type LeverageAnswer, type LeverageNow } from "./onchainLeverage";
 import {
   assetsText,
   BAND_TEXT,
@@ -21,320 +28,37 @@ import {
   holding,
   isNear,
   ladderPrice,
-  lenderNotes,
-  lenders,
-  lenderTotals,
   liquidationLine,
   movesText,
   pricedRows,
   rungs,
   shareText,
   sortBorrowers,
-  splitLenders,
+  splitDust,
   sumRungs,
+  toLiquidation,
   totalTile,
+  unmatchedText,
+  unreadText,
   type BorrowerKey,
   type BorrowerRow,
   type LadderRow,
-  type Lender,
-  type LenderAsset,
   type Liquidation,
-  type LiquidationTotal,
+  type LiquidationsAnswer,
   type PoolInfo,
-  type PoolStatus,
-  type ReserveRow,
+  type Unmatched,
 } from "./onchainRows";
+import { Account, Amount, CELL, CELL_FIRST, HEAD, HEAD_FIRST, LabelNote, Labeled, Meter, Note, OnLedger, Stat } from "./onchainUi";
+import { opensWith, planOpens } from "./planReach";
+import { TimePanes } from "./TimePanes";
 
 const DAY_MS = 86_400_000;
-/** The pools and the ladder are read every hour, and only the newest reading is shown: this far back is enough. */
-const READ_SPAN_MS = 12 * 3_600_000;
-
-// ─── Pieces ───────────────────────────────────────────────────────────────────
-
-const EXPLORER = "https://stellar.expert/explorer/public";
-
-/** An account, contract or transaction on the ledger explorer, its full id on hover. */
-function OnLedger({ id, tx = false, children }: { id: string; tx?: boolean; children: ReactNode }) {
-  return (
-    <a href={`${EXPLORER}/${tx ? "tx" : id.startsWith("C") ? "contract" : "account"}/${id}`} target="_blank" rel="noopener noreferrer" title={id} className="text-accent hover:underline">
-      {children}
-    </a>
-  );
-}
-
-function Stat({ label, value, sub, dot }: { label: string; value: string; sub?: string; dot?: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="flex items-center gap-1.5 text-[10px] uppercase tracking-[0.14em] text-muted">
-        {dot ? <span aria-hidden className={`h-2 w-2 shrink-0 rounded-[2px] ${dot}`} /> : null}
-        {label}
-      </p>
-      <p className="font-mono text-[18px] leading-snug">{value}</p>
-      {sub ? <p className="text-[11px] leading-snug text-muted">{sub}</p> : null}
-    </div>
-  );
-}
-
-/** A share as a thin bar on its track; the number always stands beside it. */
-function Meter({ share, fill = "bg-accent" }: { share: number | null; fill?: string }) {
-  return (
-    <span aria-hidden className="block h-1 w-full overflow-hidden rounded-full bg-border">
-      <span className={`block h-full rounded-full ${fill}`} style={{ width: `${Math.min(1, Math.max(0, share ?? 0)) * 100}%` }} />
-    </span>
-  );
-}
-
-/** A dollar figure with the amount behind it. */
-function Amount({ value, what }: { value: number | null; what?: string }) {
-  return (
-    <>
-      <span className="block">{value === 0 ? "$0" : usd(value)}</span>
-      {what ? <span className="block text-[11px] text-muted">{what}</span> : null}
-    </>
-  );
-}
-
-/** One side of a position; an account with no collateral left (a bad debt) says so once. */
-const Side = ({ value, holds }: { value: number | null; holds: string }) => (holds === "none" ? <span className="text-muted">none</span> : <Amount value={value} what={holds} />);
-
-const Note = ({ children }: { children: ReactNode }) => <p className="text-[11px] leading-snug text-muted">{children}</p>;
-
-const HEAD = "whitespace-nowrap py-1.5 pl-3 text-right text-[10px] font-normal uppercase tracking-[0.1em] text-muted lg:pl-6";
-const HEAD_FIRST = "py-1.5 text-left text-[10px] font-normal uppercase tracking-[0.1em] text-muted";
-const CELL = "whitespace-nowrap py-2 pl-3 text-right align-top font-mono text-[12px] tabular-nums lg:pl-6";
-const CELL_FIRST = "py-2 text-left align-top text-[12px]";
-
-/** The same numbers on a phone, each under its label. */
-const Labeled = ({ label, children }: { label: ReactNode; children: ReactNode }) => (
-  <div className="min-w-0">
-    <dt className="text-[10px] uppercase tracking-[0.1em] text-muted">{label}</dt>
-    <dd className="font-mono text-[12px] tabular-nums">{children}</dd>
-  </div>
-);
-
-// ─── Lenders ──────────────────────────────────────────────────────────────────
-
-const STATUS: Record<Exclude<PoolStatus, "active">, { cls: string; means: string }> = {
-  "on ice": { cls: "bg-orange/15 text-orange", means: "On ice: no new borrowing." },
-  frozen: { cls: "bg-red/15 text-red", means: "Frozen: no new deposits or borrowing." },
-  setup: { cls: "bg-border text-muted", means: "Setup: not open yet." },
-};
-
-const StatusTag = ({ status }: { status: PoolStatus | null }) =>
-  status === null || status === "active" ? null : <span className={`shrink-0 whitespace-nowrap rounded px-1.5 py-px font-mono text-[10px] ${STATUS[status].cls}`}>{status}</span>;
-
-const rate = (apr: number | null) => (apr === null ? "n/a" : pct(apr * 100, 2, false));
-
-function PoolButton({ lender, open, onToggle }: { lender: Lender; open: boolean; onToggle: () => void }) {
-  return (
-    <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-accent">
-      {/* U+25B8, not U+25B6: iPhones draw that one as an emoji button. */}
-      <span aria-hidden className={`shrink-0 text-[13px] leading-none text-muted transition-transform ${open ? "rotate-90" : ""}`}>
-        ▸
-      </span>
-      <span className="truncate">{lender.name}</span>
-      <StatusTag status={lender.status} />
-    </button>
-  );
-}
-
-function AssetRow({ asset: a }: { asset: LenderAsset }) {
-  return (
-    <tr className="bg-background/50">
-      <th scope="row" className={`${CELL_FIRST} max-w-0 truncate pl-5 font-mono font-normal`}>
-        {a.symbol}
-      </th>
-      <td className={CELL}>
-        <Amount value={a.suppliedUsd} what={units(a.supplied)} />
-      </td>
-      <td className={CELL}>
-        <Amount value={a.borrowedUsd} what={units(a.borrowed)} />
-      </td>
-      <td className={CELL}>{shareText(a.used)}</td>
-      <td className={CELL}>{rate(a.borrowApr)}</td>
-      <td className={CELL}>{rate(a.supplyApr)}</td>
-    </tr>
-  );
-}
-
-export function LendersPanel({ version, className }: { version: number; className?: string }) {
-  const res = usePoll<{ rows: ReserveRow[]; pools?: PoolInfo[] }>("lending", { resolution: "1h" }, 300_000, version, READ_SPAN_MS);
-  // The largest pool is open until the reader opens another or closes it.
-  const [picked, setPicked] = useState<string | null | undefined>(undefined);
-  const [all, setAll] = useState(false);
-  return (
-    <Panel title="Lenders" sub="Every Blend pool, its debt and its rates" meta={res?.ok ? res.meta : undefined} className={className}>
-      <Body res={res} what="Every lending pool: supplied, borrowed, rates and borrowers">
-        {(d) => {
-          const list = lenders(d.rows, d.pools);
-          if (!list.length) return <p className="text-xs text-muted">No pool was read in the last 12 hours.</p>;
-          const newest = Math.max(...list.map((l) => l.t));
-          const { main, small } = splitLenders(list);
-          const shown = all || !main.length ? list : main;
-          const open = picked === undefined ? shown[0].pool : picked;
-          const sum = lenderTotals(list);
-          const meanings = (["on ice", "frozen", "setup"] as const).filter((s) => shown.some((l) => l.status === s)).map((s) => STATUS[s].means);
-          const toggle = (l: Lender) => () => setPicked(l.pool === open ? null : l.pool);
-          return (
-            <div className="space-y-2">
-              <table className="hidden w-full md:table">
-                <thead>
-                  <tr>
-                    <th scope="col" className={`${HEAD_FIRST} w-full`}>
-                      Pool
-                    </th>
-                    {["Supplied", "Borrowed", "Used", "Borrow rate", "Borrowers"].map((h) => (
-                      <th key={h} scope="col" className={HEAD}>
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                {shown.map((l) => (
-                  <tbody key={l.pool} className="border-t border-border-soft">
-                    <tr className="hover:bg-card-hover">
-                      <th scope="row" className={`${CELL_FIRST} max-w-0 font-normal`}>
-                        <PoolButton lender={l} open={l.pool === open} onToggle={toggle(l)} />
-                        {lenderNotes(l, newest).map((n) => (
-                          <span key={n} className="block pl-4 text-[11px] text-muted">
-                            {n}
-                          </span>
-                        ))}
-                      </th>
-                      <td className={CELL}>
-                        <Amount value={l.suppliedUsd} />
-                      </td>
-                      <td className={CELL}>
-                        <Amount value={l.borrowedUsd} />
-                      </td>
-                      <td className={CELL}>
-                        <span className="ml-auto flex w-24 items-center gap-2">
-                          <Meter share={l.used} />
-                          <span className="w-10 shrink-0">{shareText(l.used)}</span>
-                        </span>
-                      </td>
-                      <td className={CELL}>
-                        {l.rate ? (
-                          <>
-                            <span className="text-[11px] text-muted">{l.rate.symbol}</span> {rate(l.rate.apr)}
-                          </>
-                        ) : null}
-                      </td>
-                      <td className={CELL}>{l.borrowers ?? ""}</td>
-                    </tr>
-                    {l.pool === open ? (
-                      <>
-                        <tr className="bg-background/50">
-                          <th scope="col" className={`${HEAD_FIRST} pl-5`}>
-                            Asset
-                          </th>
-                          {["Supplied", "Borrowed", "Used", "Borrow rate", "Supply rate"].map((h) => (
-                            <th key={h} scope="col" className={HEAD}>
-                              {h}
-                            </th>
-                          ))}
-                        </tr>
-                        {l.assets.map((a) => (
-                          <AssetRow key={a.asset} asset={a} />
-                        ))}
-                      </>
-                    ) : null}
-                  </tbody>
-                ))}
-                <tfoot className="border-t border-border">
-                  <tr>
-                    <th scope="row" className={`${CELL_FIRST} pl-4 font-normal text-muted`}>
-                      {list.length === 1 ? "1 pool" : `All ${list.length} pools`}
-                    </th>
-                    <td className={CELL}>
-                      <Amount value={sum.suppliedUsd} />
-                    </td>
-                    <td className={CELL}>
-                      <Amount value={sum.borrowedUsd} />
-                    </td>
-                    <td className={CELL}>{shareText(sum.used)}</td>
-                    <td />
-                    <td />
-                  </tr>
-                </tfoot>
-              </table>
-
-              <div className="md:hidden">
-                <Note>
-                  {usd(sum.suppliedUsd)} supplied and {usd(sum.borrowedUsd)} borrowed in {list.length === 1 ? "1 pool" : `${list.length} pools`}
-                </Note>
-                <ul className="divide-y divide-border-soft">
-                  {shown.map((l) => (
-                    <li key={l.pool} className="space-y-1.5 py-2.5">
-                      <div className="flex items-center justify-between gap-2 text-[13px]">
-                        <PoolButton lender={l} open={l.pool === open} onToggle={toggle(l)} />
-                        {l.borrowers === null ? null : <span className="shrink-0 text-[11px] text-muted">{l.borrowers === 1 ? "1 borrower" : `${l.borrowers} borrowers`}</span>}
-                      </div>
-                      {lenderNotes(l, newest).map((n) => (
-                        <Note key={n}>{n}</Note>
-                      ))}
-                      <dl className="grid grid-cols-4 gap-2">
-                        <Labeled label="Supplied">{usd(l.suppliedUsd)}</Labeled>
-                        <Labeled label="Borrowed">{usd(l.borrowedUsd)}</Labeled>
-                        <Labeled label="Used">{shareText(l.used)}</Labeled>
-                        <Labeled
-                          label={
-                            l.rate ? (
-                              <>
-                                <span className="normal-case">{l.rate.symbol}</span> rate
-                              </>
-                            ) : (
-                              "Rate"
-                            )
-                          }
-                        >
-                          {l.rate ? rate(l.rate.apr) : "n/a"}
-                        </Labeled>
-                      </dl>
-                      <Meter share={l.used} />
-                      {l.pool === open ? (
-                        <ul className="space-y-2 rounded bg-background/50 p-2">
-                          {l.assets.map((a) => (
-                            <li key={a.asset}>
-                              <p className="truncate font-mono text-[12px]">{a.symbol}</p>
-                              <dl className="grid grid-cols-4 gap-2">
-                                <Labeled label="Supplied">
-                                  <Amount value={a.suppliedUsd} what={units(a.supplied)} />
-                                </Labeled>
-                                <Labeled label="Borrowed">
-                                  <Amount value={a.borrowedUsd} what={units(a.borrowed)} />
-                                </Labeled>
-                                <Labeled label="Borrow">{rate(a.borrowApr)}</Labeled>
-                                <Labeled label="Supply">{rate(a.supplyApr)}</Labeled>
-                              </dl>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {main.length && small.length ? (
-                <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="mcard-toggle">
-                  {all ? "Hide small pools" : `Show ${small.length} small pool${small.length === 1 ? "" : "s"}`}
-                </button>
-              ) : null}
-              {meanings.length ? <Note>{meanings.join(" ")}</Note> : null}
-            </div>
-          );
-        }}
-      </Body>
-    </Panel>
-  );
-}
 
 // ─── The liquidation ladder ───────────────────────────────────────────────────
 
 const accountsText = (n: number) => (n === 1 ? "1 account" : `${n} accounts`);
 
-export function LadderPanel({ version, className }: { version: number; className?: string }) {
+export function LadderPanel({ version, now, className }: { version: number; now: Pick<LeverageNow, "late" | "unmatched"> | null; className?: string }) {
   const res = usePoll<{ rows: LadderRow[] }>("ladder", { resolution: "1h" }, 300_000, version, READ_SPAN_MS);
   return (
     <Panel title="If XLM falls" sub="The debt each fall would liquidate" meta={res?.ok ? res.meta : undefined} className={className}>
@@ -342,13 +66,14 @@ export function LadderPanel({ version, className }: { version: number; className
         {(d) => {
           if (!d.rows.length) return <p className="text-xs text-muted">No borrower was read in the last 12 hours.</p>;
           const ladder = rungs(d.rows);
-          const now = ladderPrice(d.rows);
+          const at = ladderPrice(d.rows);
           const near = sumRungs(ladder.filter((r) => r.band <= 10));
           const far = sumRungs(ladder.filter((r) => r.band > 10));
           const rise = rungs(d.rows, "short");
           const riseAll = sumRungs(rise);
           const riseNear = sumRungs(rise.filter((r) => r.band <= 10));
           const top = Math.max(1, ...ladder.map((r) => r.debtUsd));
+          const missing = now ? [unreadText(now.late), unmatchedText(now.unmatched)].filter((m) => m !== null).join(" ") : "";
           return (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
@@ -386,7 +111,7 @@ export function LadderPanel({ version, className }: { version: number; className
                       <th scope="row" className="whitespace-nowrap py-1.5 text-left font-mono text-[11px] font-normal">
                         {BAND_TEXT[r.band]}
                       </th>
-                      <td className="whitespace-nowrap py-1.5 pl-3 text-right font-mono text-[11px] tabular-nums text-muted">{bandPrice(now, r.band)}</td>
+                      <td className="whitespace-nowrap py-1.5 pl-3 text-right font-mono text-[11px] tabular-nums text-muted">{bandPrice(at, r.band)}</td>
                       <td className="relative py-1.5 pl-3">
                         {r.debtUsd ? (
                           <span aria-hidden className={`block h-2.5 min-w-[2px] rounded-r-[4px] ${r.band <= 10 ? "bg-red" : "bg-accent"}`} style={{ width: `${(r.debtUsd / top) * 100}%` }} />
@@ -405,7 +130,9 @@ export function LadderPanel({ version, className }: { version: number; className
                   ))}
                 </tbody>
               </table>
-              <Note>Debt backed by XLM in every Blend pool, from XLM at {price(now)}.</Note>
+              <Note>
+                Debt backed by XLM at every lender, from XLM at {price(at)}.{missing ? ` ${missing}` : ""}
+              </Note>
               {riseAll.debtUsd ? (
                 <Note>
                   A rise liquidates those who borrowed XLM instead: {usd(riseAll.debtUsd)} from {accountsText(riseAll.accounts)}, {riseNear.debtUsd ? usd(riseNear.debtUsd) : "none"} within 10%.
@@ -439,24 +166,22 @@ function LiquidationWhen({ l }: { l: Liquidation }) {
 const outcomeTone = (l: Liquidation) => (l.status === "open" ? "text-orange" : l.status === "cancelled" ? "text-muted" : "");
 const discountText = (l: Liquidation) => (l.discount === null ? "" : pct(l.discount * 100, 1, false));
 
-export function OnchainLiquidationsPanel({ version, className }: { version: number; className?: string }) {
-  const res = usePoll<{ liquidations?: Liquidation[]; totals?: LiquidationTotal[]; loading?: { from: number; to: number } | null }>(
-    "auctions",
-    { limit: LIQUIDATIONS_READ },
-    60_000,
-    version,
-    30 * DAY_MS,
-  );
+export function OnchainLiquidationsPanel({ res, isBeside, className }: {
+  res: Result<LiquidationsAnswer> | null;
+  /** Another card stands beside it on a wide screen: the list then fills that card's height, and scrolls. */
+  isBeside: boolean;
+  className?: string;
+}) {
   return (
     <Panel title="On-chain liquidations" sub="One line each: what was sold to repay what" meta={res?.ok ? res.meta : undefined} className={className}>
-      <Body res={res} what="Blend's liquidations">
+      <Body res={res} what="On-chain liquidations">
         {(d) => {
           // A data worker from before this list existed sends only raw auction events.
           if (!d.liquidations) return <p className="text-xs text-muted">This list is being rebuilt and will be back soon.</p>;
           const list = d.liquidations;
           const totals = d.totals ?? [];
-          // Who bought comes only with Institutional: the column is there when the server sent it.
-          const buyers = list.some((l) => l.fillers !== undefined);
+          // Who bought comes only with Institutional.
+          const hasBuyers = list.some((l) => l.fillers?.length);
           return (
             <div className="flex h-full flex-col gap-3">
               {totals.length ? (
@@ -478,18 +203,18 @@ export function OnchainLiquidationsPanel({ version, className }: { version: numb
               ) : null}
               {d.loading ? <Note>{gapText(d.loading)}</Note> : null}
               {list.length ? (
-                <div className="xl:relative xl:min-h-[300px] xl:flex-1">
+                <div className={isBeside ? "xl:relative xl:min-h-[300px] xl:flex-1" : ""}>
                   <div
                     tabIndex={0}
                     role="region"
                     aria-label="Liquidations, newest first"
-                    className="max-h-[360px] overflow-auto rounded outline-none focus-visible:ring-1 focus-visible:ring-accent xl:absolute xl:inset-0 xl:max-h-none"
+                    className={`max-h-[360px] overflow-auto rounded outline-none focus-visible:ring-1 focus-visible:ring-accent ${isBeside ? "xl:absolute xl:inset-0 xl:max-h-none" : ""}`}
                   >
                     <table className="hidden w-full md:table">
                       <thead className="sticky top-0 z-10 bg-card">
                         <tr>
-                          {["When (UTC)", "Pool", "Account"].map((h) => (
-                            <th key={h} scope="col" className={`${HEAD_FIRST} pr-3`}>
+                          {["When (UTC)", "Pool", hasBuyers ? "Account, buyer" : "Account"].map((h) => (
+                            <th key={h} scope="col" className={`${HEAD_FIRST} whitespace-nowrap pr-3 lg:pr-6 ${h === "Pool" ? "w-full" : ""}`}>
                               {h}
                             </th>
                           ))}
@@ -498,11 +223,6 @@ export function OnchainLiquidationsPanel({ version, className }: { version: numb
                               {h}
                             </th>
                           ))}
-                          {buyers ? (
-                            <th scope="col" className={HEAD}>
-                              Buyer
-                            </th>
-                          ) : null}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border-soft">
@@ -510,11 +230,19 @@ export function OnchainLiquidationsPanel({ version, className }: { version: numb
                           const x = liquidationLine(l);
                           return (
                             <tr key={l.id} className="hover:bg-card-hover">
-                              <td className={`${CELL_FIRST} whitespace-nowrap pr-3 font-mono tabular-nums`}>
+                              <td className={`${CELL_FIRST} whitespace-nowrap pr-3 font-mono tabular-nums lg:pr-6`}>
                                 <LiquidationWhen l={l} />
                               </td>
-                              <td className={`${CELL_FIRST} pr-3`}>{l.pool_name ?? short(l.pool)}</td>
-                              <td className={`${CELL_FIRST} pr-3 font-mono`}>{l.account ? <OnLedger id={l.account}>{short(l.account)}</OnLedger> : "n/a"}</td>
+                              <td className={`${CELL_FIRST} pr-3 lg:pr-6`}>{l.pool_name ?? short(l.pool)}</td>
+                              <td className={`${CELL_FIRST} whitespace-nowrap pr-3 font-mono`}>
+                                {l.account ? <Account id={l.account} /> : "n/a"}
+                                {l.fillers?.length ? (
+                                  <span className="block text-[11px] text-muted">
+                                    to <Account id={l.fillers[0]} />
+                                    {l.fillers.length > 1 ? ` +${l.fillers.length - 1}` : ""}
+                                  </span>
+                                ) : null}
+                              </td>
                               <td className={CELL}>
                                 <Amount value={x.collateralUsd} what={`${x.sold ? "" : "offers "}${assetsText(l.collateral)}`} />
                               </td>
@@ -522,13 +250,10 @@ export function OnchainLiquidationsPanel({ version, className }: { version: numb
                                 <Amount value={x.debtUsd} what={`${x.sold ? "" : "owes "}${assetsText(l.debt)}`} />
                               </td>
                               <td className={CELL}>{discountText(l)}</td>
-                              <td className={`${CELL} whitespace-nowrap ${outcomeTone(l)}`}>{x.outcome}</td>
-                              {buyers ? (
-                                <td className={CELL}>
-                                  {l.fillers?.length ? <OnLedger id={l.fillers[0]}>{short(l.fillers[0])}</OnLedger> : ""}
-                                  {(l.fillers?.length ?? 0) > 1 ? <span className="text-muted"> +{l.fillers!.length - 1}</span> : null}
-                                </td>
-                              ) : null}
+                              <td className={`${CELL} ${outcomeTone(l)}`}>
+                                {/* Words in place of a time may take two lines. */}
+                                <span className={l.status === "filled" ? "" : "whitespace-normal"}>{x.outcome}</span>
+                              </td>
                             </tr>
                           );
                         })}
@@ -558,11 +283,11 @@ export function OnchainLiquidationsPanel({ version, className }: { version: numb
                               </Labeled>
                             </dl>
                             <p className="font-mono text-[11px] text-muted">
-                              {l.account ? <OnLedger id={l.account}>{short(l.account)}</OnLedger> : "n/a"}
+                              {l.account ? <Account id={l.account} /> : "n/a"}
                               {l.fillers?.length ? (
                                 <>
                                   {" bought by "}
-                                  <OnLedger id={l.fillers[0]}>{short(l.fillers[0])}</OnLedger>
+                                  <Account id={l.fillers[0]} />
                                   {l.fillers.length > 1 ? ` +${l.fillers.length - 1}` : ""}
                                 </>
                               ) : null}
@@ -587,21 +312,12 @@ export function OnchainLiquidationsPanel({ version, className }: { version: numb
 
 // ─── The Stellar DeFi map ─────────────────────────────────────────────────────
 
-interface DefiRow {
-  day: string;
-  protocol: string;
-  name: string;
-  held_usd: number | null;
-  borrowed_usd: number | null;
-}
-
 /** Above any asset's worth, so each protocol comes as one row a day: this card shows protocols, not assets. */
 const ONE_ROW_EACH = 1_000_000_000_000;
 
-export function DefiPanel({ version, className }: { version: number; className?: string }) {
-  const res = usePoll<{ rows: DefiRow[]; incomplete?: (ShortDays & { name: string })[] }>("defi", { min_usd: ONE_ROW_EACH }, 600_000, version, 30 * DAY_MS);
+export function DefiPanel({ res }: { res: Result<DefiAnswer> | null }) {
   return (
-    <Panel title="Stellar DeFi" sub="What each protocol holds and lends, by day" meta={res?.ok ? res.meta : undefined} className={className}>
+    <Panel title="Stellar DeFi" sub="What each protocol holds and lends, by day" meta={res?.ok ? res.meta : undefined}>
       <Body res={res} what="The Stellar DeFi map">
         {(d) => {
           if (!d.rows.length) return <p className="text-xs text-muted">No day recorded yet.</p>;
@@ -614,47 +330,58 @@ export function DefiPanel({ version, className }: { version: number; className?:
             byProtocol.set(r.protocol, p);
           }
           const rows = [...byProtocol.values()].sort((a, b) => b.held - a.held);
-          // Only days every protocol listed was measured in full: a protocol or a pool joining the map is not growth.
-          const { points, from, short: left } = comparableTotals(d.rows, d.incomplete);
+          // A protocol or a pool joining the map is not growth: the line has only what was measured all along, and in full.
+          const late = joinedLate(d.rows);
+          const { points, from, short: left } = comparableTotals(
+            d.rows.filter((r) => !late.some((p) => p.protocol === r.protocol)),
+            d.incomplete,
+          );
+          const joined = joinedText(late);
           const latestShort = (d.incomplete ?? []).find((s) => latest >= s.from && latest <= s.to);
           return (
-            <div className="space-y-2">
-              {points.length > 1 ? <TimeSeriesChart points={points} color="var(--accent)" label="Held" formatValue={(v) => usd(v)} formatTick={(v) => usd(v, 0)} daily /> : null}
-              {from ? (
-                <Note>
-                  {points.length > 1
-                    ? `Totals from ${day(from)}, the first day every protocol listed was measured.`
-                    : `The totals line needs two days with every protocol listed; the first was ${day(from)}.`}
-                </Note>
-              ) : null}
-              {left ? <Note>{`${left.from === left.to ? `${day(left.from)} is` : `${day(left.from)} to ${day(left.to)} are`} not in the line: Blend's largest pool was not read yet.`}</Note> : null}
-              <table className="w-full">
-                <thead>
-                  <tr>
-                    <th scope="col" className={HEAD_FIRST}>
-                      {day(latest)}
-                    </th>
-                    <th scope="col" className={HEAD}>
-                      Held
-                    </th>
-                    <th scope="col" className={HEAD}>
-                      Lent out
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-soft">
-                  {rows.map((p) => (
-                    <tr key={p.name}>
-                      <th scope="row" className="py-1 text-left text-[12px] font-normal">
-                        {p.name}
+            <div className="gap-6 space-y-3 xl:grid xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:space-y-0">
+              <div className="min-w-0 space-y-2">
+                {points.length > 1 ? <TimePanes {...heldView(points)} label="What the protocols hold, by day" first={220} /> : null}
+                {from ? (
+                  <Note>
+                    {points.length > 1
+                      ? `Totals from ${day(from)}, the first day every protocol in the line was measured.`
+                      : `The totals line needs two days with every protocol listed; the first was ${day(from)}.`}
+                  </Note>
+                ) : null}
+                {left ? <Note>{`${left.from === left.to ? `${day(left.from)} is` : `${day(left.from)} to ${day(left.to)} are`} not in the line: Blend's largest pool was not read yet.`}</Note> : null}
+                {joined ? <Note>{joined}</Note> : null}
+              </div>
+              <div className="min-w-0 space-y-2">
+                <table className="w-full">
+                  <thead>
+                    <tr>
+                      <th scope="col" className={HEAD_FIRST}>
+                        {day(latest)}
                       </th>
-                      <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums">{usd(p.held)}</td>
-                      <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums text-muted">{p.borrowed ? usd(p.borrowed) : ""}</td>
+                      <th scope="col" className={HEAD}>
+                        Held
+                      </th>
+                      <th scope="col" className={HEAD}>
+                        Lent out
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-              {latestShort ? <Note>{`${latestShort.name} is short on ${day(latest)}: its largest pool was not read yet.`}</Note> : null}
+                  </thead>
+                  <tbody className="divide-y divide-border-soft">
+                    {rows.map((p) => (
+                      <tr key={p.name}>
+                        <th scope="row" className="py-1 text-left text-[12px] font-normal">
+                          {p.name}
+                        </th>
+                        <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums">{usd(p.held)}</td>
+                        <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums text-muted">{p.borrowed ? usd(p.borrowed) : ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {latestShort ? <Note>{`${latestShort.name} is short on ${day(latest)}: its largest pool was not read yet.`}</Note> : null}
+                {byProtocol.has("templar-lending") ? <Note>Templar also holds coins that are not on Stellar, such as BTC and ZEC. They are not counted here.</Note> : null}
+              </div>
             </div>
           );
         }}
@@ -666,22 +393,51 @@ export function DefiPanel({ version, className }: { version: number; className?:
 // ─── Borrowers (Institutional) ────────────────────────────────────────────────
 
 const BORROWERS_READ = 500;
-const BORROWERS_SHOWN = 10;
+const BORROWERS_SHOWN = 12;
 const SORTS: { key: BorrowerKey; label: string; desc: boolean }[] = [
   { key: "debt", label: "Debt", desc: true },
   { key: "health", label: "Health", desc: false },
-  { key: "price", label: "Liquidated at", desc: true },
-  { key: "distance", label: "XLM move", desc: false },
+  { key: "distance", label: "Distance", desc: false },
 ];
 
-export function BorrowersPanel({ version, className }: { version: number; className?: string }) {
-  const res = usePoll<{ rows: BorrowerRow[]; pools?: PoolInfo[]; symbols?: Record<string, string>; prices?: Record<string, number> }>("borrowers", { limit: BORROWERS_READ }, 600_000, version);
+/** One side of a position; an account with no collateral left (a bad debt) says so once. */
+const Side = ({ value, holds }: { value: number | null; holds: string }) => (holds === "none" ? <span className="text-muted">none</span> : <Amount value={value} what={holds} />);
+
+function Who({ r }: { r: BorrowerRow }) {
+  return (
+    <>
+      <Account id={r.account} label={r.label} />
+      {r.position ? <span className="text-muted"> #{r.position}</span> : null}
+      {r.label ? <span className="block text-[11px] text-muted">{short(r.account)}</span> : null}
+    </>
+  );
+}
+
+/** What must happen for the loan to be liquidated: "XLM -78.0%", "collateral -9.9%", or "now". */
+function Move({ r }: { r: BorrowerRow }) {
+  const at = toLiquidation(r);
+  if (!at) return <span className="text-muted">n/a</span>;
+  const words = movesText(at.move);
+  return (
+    <>
+      {words === "now" ? null : <span className="text-[11px] text-muted">{at.of} </span>}
+      <span className={isNear(r) ? "text-red" : ""}>{words}</span>
+    </>
+  );
+}
+
+const MoveMeter = ({ r }: { r: BorrowerRow }) => <Meter share={Math.abs(toLiquidation(r)?.move ?? 0)} fill={isNear(r) ? "bg-red" : "bg-accent"} />;
+/** XLM's price at that point, where XLM decides it. */
+const atPrice = (r: BorrowerRow) => (r.liq_price === null ? null : `at ${price(r.liq_price)}`);
+
+export function BorrowersPanel({ version }: { version: number }) {
+  const res = usePoll<{ rows: BorrowerRow[]; pools?: PoolInfo[]; unmatched?: Unmatched[]; symbols?: Record<string, string>; prices?: Record<string, number> }>("borrowers", { limit: BORROWERS_READ }, 600_000, version);
   const [sort, setSort] = useState<{ key: BorrowerKey; desc: boolean }>({ key: "debt", desc: true });
   const [all, setAll] = useState(false);
   // The same column again turns the order around; another starts with its most telling end.
   const by = (key: BorrowerKey) => () => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: SORTS.find((x) => x.key === key)!.desc }));
   return (
-    <Panel title="Borrowers" sub="What each account owes, and what liquidates it" meta={res?.ok ? res.meta : undefined} className={className}>
+    <Panel title="Borrowers" sub="Each loan, and what would liquidate it" meta={res?.ok ? res.meta : undefined}>
       <Body res={res} what="The borrower map: each account's debt and liquidation price">
         {(d) => {
           if (!d.rows.length) return <p className="text-xs text-muted">No borrower recorded yet.</p>;
@@ -689,33 +445,22 @@ export function BorrowersPanel({ version, className }: { version: number; classN
           const t = borrowerTotals(rows);
           const names = new Map((d.pools ?? []).map((p) => [p.pool, p.name]));
           const poolName = (id: string) => names.get(id) ?? short(id);
-          const sorted = sortBorrowers(rows, sort.key, sort.desc);
+          const { main, dust } = splitDust(rows);
+          const sorted = sortBorrowers(main, sort.key, sort.desc);
           const shown = all ? sorted : sorted.slice(0, BORROWERS_SHOWN);
-          const position = (r: BorrowerRow) => ({ collateral: holding(r.collateral ?? {}, d.symbols, d.prices), debt: holding(r.debt ?? {}, d.symbols, d.prices) });
-          const who = (r: BorrowerRow) => (
-            <>
-              <OnLedger id={r.account}>{r.label ?? short(r.account)}</OnLedger>
-              {r.label ? <span className="block font-mono text-[11px] text-muted">{short(r.account)}</span> : null}
-            </>
-          );
-          const move = (r: BorrowerRow) => (
-            <>
-              <span className={isNear(r) ? "text-red" : r.move === null ? "text-muted" : ""}>{movesText(r.move)}</span>
-              {r.move === null ? null : (
-                <span className="mt-1 block">
-                  <Meter share={Math.abs(r.move)} fill={isNear(r) ? "bg-red" : "bg-accent"} />
-                </span>
-              )}
-            </>
-          );
+          const collateral = (r: BorrowerRow) => <Side value={r.collateral_usd} holds={holding(r.collateral ?? {}, d.symbols, d.prices)} />;
+          const debt = (r: BorrowerRow) => <Side value={r.debt_usd} holds={holding(r.debt ?? {}, d.symbols, d.prices)} />;
+          const keyOf = (r: BorrowerRow) => `${r.pool}-${r.account}-${r.position ?? ""}`;
+          const unmatched = unmatchedText(d.unmatched);
           return (
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 <Stat label={rows.length >= BORROWERS_READ ? "Largest accounts" : "Accounts"} value={t.accounts.toLocaleString("en-US")} sub={`in ${new Set(rows.map((r) => r.pool)).size} pools`} />
-                <Stat label="Owed" value={usd(t.debtUsd)} />
-                <Stat label="Largest account" value={shareText(t.largestShare)} sub="of all debt" />
-                <Stat label="Within a 10% XLM move" value={t.near.debtUsd ? usd(t.near.debtUsd) : "$0"} sub={accountsText(t.near.accounts)} />
+                <Stat label="Owed" value={usd(t.debtUsd)} sub="by all of them, with interest" />
+                <Stat label="Largest account" value={shareText(t.largestShare)} sub="of what they owe" />
+                <Stat label="Within 10%" value={t.near.debtUsd ? usd(t.near.debtUsd) : "$0"} sub={`${accountsText(t.near.accounts)} near liquidation`} />
               </div>
+              {unmatched ? <Note>{unmatched} It is not listed here.</Note> : null}
 
               <table className="hidden w-full md:table">
                 <thead>
@@ -723,7 +468,7 @@ export function BorrowersPanel({ version, className }: { version: number; classN
                     <th scope="col" className={HEAD_FIRST}>
                       Account
                     </th>
-                    <th scope="col" className={HEAD_FIRST}>
+                    <th scope="col" className={`${HEAD_FIRST} w-1/3`}>
                       Pool
                     </th>
                     <th scope="col" className={HEAD}>
@@ -740,28 +485,28 @@ export function BorrowersPanel({ version, className }: { version: number; classN
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-soft">
-                  {shown.map((r) => {
-                    const p = position(r);
-                    return (
-                      <tr key={`${r.pool}-${r.account}`} className="hover:bg-card-hover">
-                        <th scope="row" className={`${CELL_FIRST} whitespace-nowrap pr-3 font-mono font-normal`}>
-                          {who(r)}
-                        </th>
-                        <td className={CELL_FIRST}>{poolName(r.pool)}</td>
-                        <td className={CELL}>
-                          <Side value={r.collateral_usd} holds={p.collateral} />
-                        </td>
-                        <td className={CELL}>
-                          <Side value={r.debt_usd} holds={p.debt} />
-                        </td>
-                        <td className={CELL}>{r.health === null ? "n/a" : r.health.toFixed(2)}</td>
-                        <td className={CELL}>{r.liq_price === null ? <span className="text-muted">n/a</span> : price(r.liq_price)}</td>
-                        <td className={CELL}>
-                          <span className="ml-auto block w-20">{move(r)}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {shown.map((r) => (
+                    <tr key={keyOf(r)} className="hover:bg-card-hover">
+                      <th scope="row" className={`${CELL_FIRST} whitespace-nowrap pr-3 font-mono font-normal lg:pr-6`}>
+                        <Who r={r} />
+                      </th>
+                      <td className={CELL_FIRST}>{poolName(r.pool)}</td>
+                      <td className={CELL}>{collateral(r)}</td>
+                      <td className={CELL}>{debt(r)}</td>
+                      <td className={CELL}>{r.health === null ? <span className="text-muted">n/a</span> : r.health.toFixed(2)}</td>
+                      <td className={CELL}>
+                        <span className="flex items-center justify-end gap-2">
+                          <span className="w-14 shrink-0">
+                            <MoveMeter r={r} />
+                          </span>
+                          <span className="w-[7.75rem] shrink-0">
+                            <Move r={r} />
+                          </span>
+                        </span>
+                        <span className="block text-[11px] text-muted">{atPrice(r)}</span>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
 
@@ -775,30 +520,28 @@ export function BorrowersPanel({ version, className }: { version: number; classN
                   ))}
                 </div>
                 <ul className="divide-y divide-border-soft">
-                  {shown.map((r) => {
-                    const p = position(r);
-                    return (
-                      <li key={`${r.pool}-${r.account}`} className="space-y-1.5 py-2.5">
-                        <div className="flex items-baseline justify-between gap-2 text-[12px]">
-                          <span className="font-mono">{who(r)}</span>
-                          <span className="truncate text-muted">{poolName(r.pool)}</span>
+                  {shown.map((r) => (
+                    <li key={keyOf(r)} className="space-y-1.5 py-2.5">
+                      <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                        <span className="font-mono">
+                          <Who r={r} />
+                        </span>
+                        <span className="truncate text-muted">{poolName(r.pool)}</span>
+                      </div>
+                      <dl className="grid grid-cols-3 gap-x-2 gap-y-1.5">
+                        <Labeled label="Collateral">{collateral(r)}</Labeled>
+                        <Labeled label="Debt">{debt(r)}</Labeled>
+                        <Labeled label="Health">{r.health === null ? "n/a" : r.health.toFixed(2)}</Labeled>
+                        <div className="col-span-3 flex items-baseline justify-between gap-2">
+                          <dt className="text-[10px] uppercase tracking-[0.1em] text-muted">Distance</dt>
+                          <dd className="font-mono text-[12px] tabular-nums">
+                            <Move r={r} /> <span className="text-[11px] text-muted">{atPrice(r)}</span>
+                          </dd>
                         </div>
-                        <dl className="grid grid-cols-3 gap-x-2 gap-y-1.5">
-                          <Labeled label="Collateral">
-                            <Side value={r.collateral_usd} holds={p.collateral} />
-                          </Labeled>
-                          <Labeled label="Debt">
-                            <Side value={r.debt_usd} holds={p.debt} />
-                          </Labeled>
-                          <Labeled label="Health">{r.health === null ? "n/a" : r.health.toFixed(2)}</Labeled>
-                          <Labeled label="Liquidated at">{r.liq_price === null ? "n/a" : price(r.liq_price)}</Labeled>
-                          <div className="col-span-2">
-                            <Labeled label="XLM move">{move(r)}</Labeled>
-                          </div>
-                        </dl>
-                      </li>
-                    );
-                  })}
+                      </dl>
+                      <MoveMeter r={r} />
+                    </li>
+                  ))}
                 </ul>
               </div>
 
@@ -808,9 +551,10 @@ export function BorrowersPanel({ version, className }: { version: number; classN
                 </button>
               ) : null}
               <Note>
-                XLM move: how far XLM must fall (-) or rise (+) to liquidate the account; n/a when XLM alone would not.
-                {shown.some((r) => r.label?.startsWith("SDF chain")) ? " SDF chain: most of the XLM it received traces back to SDF; who owns it is not known." : ""}
+                Distance: how far XLM must fall (-) or rise (+) to liquidate the loan, and its price then. Where XLM does not decide it, how far the collateral must fall. n/a: no price for part of it, or no collateral left.
               </Note>
+              {dust ? <Note>{dust === 1 ? "1 loan under $1 is counted above, not listed." : `${dust} loans under $1 are counted above, not listed.`}</Note> : null}
+              <LabelNote labels={shown.map((r) => r.label)} />
             </div>
           );
         }}
@@ -819,26 +563,86 @@ export function BorrowersPanel({ version, className }: { version: number; classN
   );
 }
 
+// ─── What the plan does not open ──────────────────────────────────────────────
+
+const PARTS: { dataset: string; title: string; what: string }[] = [
+  { dataset: "onchain_leverage", title: "On-chain leverage", what: "Debt backed by XLM and XLM borrowed, by day since May 2024, with and without the largest wallet." },
+  { dataset: "lending", title: "Lenders", what: "Every pool: supplied, borrowed, rates, borrowers and history." },
+  { dataset: "activity", title: "Activity", what: "Large deposits, withdrawals, loans and repayments as they happen." },
+  { dataset: "ladder", title: "If XLM falls", what: "The debt each fall in XLM would liquidate." },
+  { dataset: "borrowers", title: "Borrowers", what: "Each account's debt, health and distance to liquidation." },
+];
+
+/** The parts the plan lacks, in one card: what each shows, and the plan that opens it. */
+function LockedParts({ parts, plans }: { parts: typeof PARTS; plans: PublicPlan[] | null }) {
+  return (
+    <section className="rounded-lg border border-border bg-card">
+      <header className="flex items-center justify-between gap-2 border-b border-border-soft px-3 py-2">
+        <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em]">More in this section</h3>
+        <a href="#pricing" className="shrink-0 text-[11px] text-accent hover:underline">
+          See plans
+        </a>
+      </header>
+      <ul className="grid gap-x-6 gap-y-3 p-3 sm:grid-cols-2 lg:grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+        {parts.map((p) => {
+          const plan = opensWith(plans, p.dataset);
+          return (
+            <li key={p.dataset} className="space-y-0.5">
+              <p className="flex items-baseline justify-between gap-2 text-[12px] font-medium">
+                {p.title}
+                {plan ? <span className="shrink-0 text-[11px] font-normal text-muted">{plan} plan</span> : null}
+              </p>
+              <p className="text-[11px] leading-snug text-muted">{p.what}</p>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 // ─── The section ──────────────────────────────────────────────────────────────
 
-export function OnchainSection({ version }: { version: number }) {
+export function OnchainSection({ version, plan, plans, isPlanKnown }: {
+  version: number;
+  /** The visitor's plan; null when it could not be read, and then each part asks and the server says. */
+  plan: PlanId | null;
+  plans: PublicPlan[] | null;
+  /** Both answers are in, or failed. */
+  isPlanKnown: boolean;
+}) {
+  const opens = (dataset: string) => isPlanKnown && planOpens(plans, plan, dataset) !== false;
+  const locked = isPlanKnown ? PARTS.filter((p) => !opens(p.dataset)) : [];
+  const hasLeverage = opens("onchain_leverage");
+  // Read here because two parts or more show each; these two are every plan's.
+  const leverage = usePoll<LeverageAnswer>("onchain_leverage", { from: LEVERAGE_FROM }, 600_000, version, undefined, hasLeverage);
+  const liquidations = usePoll<LiquidationsAnswer>("auctions", { limit: LIQUIDATIONS_READ }, 60_000, version, 30 * DAY_MS);
+  const map = usePoll<DefiAnswer>("defi", { min_usd: ONE_ROW_EACH }, 600_000, version, 30 * DAY_MS);
+  const wide = (dataset: string) => (opens(dataset) ? "xl:col-span-2" : "xl:col-span-3");
   return (
     <section id="onchain" aria-labelledby="onchain-title" className="scroll-mt-16 space-y-3">
       <div>
         <h2 id="onchain-title" className="text-base font-semibold tracking-tight">
-          On-chain lending
+          On-chain lending and leverage
         </h2>
-        <p className="text-xs text-muted">Who lends and borrows on Stellar, what a fall in XLM would liquidate, and each liquidation, measured from the ledger.</p>
+        <p className="text-xs text-muted">Every loan at Blend, BLNT, Templar and XOXNO: who lends, who borrows against XLM, and what would be liquidated. Read from the ledgers.</p>
       </div>
+      <OnchainSummary leverage={leverage} map={map} liquidations={liquidations} waiting={!isPlanKnown || (hasLeverage && leverage === null)} further={isPlanKnown && !hasLeverage ? opensWith(plans, "onchain_leverage") : null} />
+      {isPlanKnown ? null : <div className="shimmer h-96 rounded-lg" />}
+      {hasLeverage ? <OnchainLeveragePanel res={leverage} plans={plans} /> : null}
+      {opens("lending") || opens("activity") ? (
+        <div className="grid gap-3 xl:grid-cols-3">
+          {opens("lending") ? <LendersPanel version={version} className={wide("activity")} /> : null}
+          {opens("activity") ? <ActivityPanel version={version} className={opens("lending") ? "" : "xl:col-span-3"} /> : null}
+        </div>
+      ) : null}
       <div className="grid gap-3 xl:grid-cols-3">
-        <LendersPanel version={version} className="xl:col-span-2" />
-        <LadderPanel version={version} />
+        <OnchainLiquidationsPanel res={liquidations} isBeside={opens("ladder")} className={wide("ladder")} />
+        {opens("ladder") ? <LadderPanel version={version} now={leverage?.ok ? leverage.data.now : null} /> : null}
       </div>
-      <div className="grid gap-3 xl:grid-cols-3">
-        <OnchainLiquidationsPanel version={version} className="xl:col-span-2" />
-        <DefiPanel version={version} />
-      </div>
-      <BorrowersPanel version={version} />
+      {opens("borrowers") ? <BorrowersPanel version={version} /> : null}
+      <DefiPanel res={map} />
+      {locked.length ? <LockedParts parts={locked} plans={plans} /> : null}
     </section>
   );
 }

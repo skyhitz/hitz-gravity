@@ -121,4 +121,5 @@ test("after a downgrade an account keeps its oldest webhooks only, up to the pla
 test("webhooks: subscribers can pick the on-chain lending alerts", () => {
   assert.ok(ALERT_KINDS.includes("onchain_liquidation"));
   assert.ok(ALERT_KINDS.includes("debt_near_liquidation"));
+  assert.ok(ALERT_KINDS.includes("onchain_move"));
 });

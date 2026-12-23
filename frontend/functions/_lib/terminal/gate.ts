@@ -29,19 +29,25 @@ export const METHOD: Record<Dataset, string> = {
   ladder: "terminalLadder",
   auctions: "terminalAuctions",
   borrowers: "terminalBorrowers",
+  onchain_leverage: "terminalOnchainLeverage",
+  activity: "terminalActivity",
   catalysts: "terminalCatalysts",
   resistance: "terminalResistance",
 };
 export const DATASETS = Object.keys(METHOD) as Dataset[];
 const BINNED: readonly Dataset[] = ["spreads", "liquidations", "leverage", "books", "lending", "ladder"];
 const EVENTS_LIKE: readonly Dataset[] = ["liquidation_feed", "transfers", "alerts", "auctions"];
-const DAILY: readonly Dataset[] = ["flows", "sdf", "defi"];
+const DAILY: readonly Dataset[] = ["flows", "sdf", "defi", "onchain_leverage"];
 /** The window when a request names none, by bin size. */
 const DEFAULT_SPAN: Record<Resolution, number> = { "1m": 6 * 3_600_000, "5m": DAY, "1h": 7 * DAY, "1d": 365 * DAY };
 const RES_ORDER: readonly Resolution[] = ["1m", "5m", "1h", "1d"];
 export const MAX_LIMIT = 500;
 /** The borrower map's page: the data worker returns at most 5,000 rows a call. */
 export const MAX_BORROWERS = 5_000;
+/** The smallest on-chain move listed: a wallet's net dollars in one pool, asset and day. */
+export const MIN_ACTIVITY_USD = 10_000;
+/** A lending pool: a contract on Stellar, or an account on NEAR (Templar's markets). */
+const POOL_ID = /^(C[A-Z2-7]{55}|(?=.{2,64}$)[a-z0-9]+([-_.][a-z0-9]+)*)$/;
 /** The first day any daily series has (flows from 2021, liquidations from 2020). */
 const FIRST_DAY = "2015-01-01";
 
@@ -172,7 +178,7 @@ export function gate(plan: Plan, dataset: string, params: Record<string, string 
   const toMs = Math.min(toT ?? liveTo, liveTo);
   if (toT !== null && toT > liveTo && plan.delayMinutes > 0) limited.push(`data ${plan.delayMinutes} minutes behind on the ${plan.name} plan`);
   const earliest = plan.intradayDays === null ? 0 : nowMs - plan.intradayDays * DAY;
-  const span = (EVENTS_LIKE as readonly Dataset[]).includes(ds) ? DAY : DEFAULT_SPAN[resolution];
+  const span = ds === "activity" ? 7 * DAY : (EVENTS_LIKE as readonly Dataset[]).includes(ds) ? DAY : DEFAULT_SPAN[resolution];
   let fromMs = fromT ?? toMs - span;
   if (fromMs < earliest) {
     fromMs = earliest;
@@ -189,8 +195,17 @@ export function gate(plan: Plan, dataset: string, params: Record<string, string 
     return done({ fromMs, toMs, minXlm, limit });
   }
   if (ds === "liquidation_feed" || ds === "alerts") return done({ fromMs, toMs, limit });
+  if (ds === "activity") {
+    const asked = Number(params.min_usd || MIN_ACTIVITY_USD);
+    if (asked < MIN_ACTIVITY_USD) limited.push("moves of $10,000 or more");
+    return done({ fromMs, toMs, limit, minUsd: Number.isFinite(asked) ? Math.max(MIN_ACTIVITY_USD, asked) : MIN_ACTIVITY_USD });
+  }
   // Who filled each auction is the Institutional plan's; what was liquidated before the last week is the paid plans'.
   if (ds === "auctions") return done({ fromMs, toMs, limit, fillers: plan.id === "institutional", totals: plan.id === "free" ? "week" : "all" });
   meta.resolution = resolution;
+  if (ds === "lending" && params.pool) {
+    if (!POOL_ID.test(params.pool)) return { ok: false, status: 400, code: "invalid_pool", message: "pool is a pool's contract id on Stellar, or its account on NEAR." };
+    return done({ fromMs, toMs, resolution, pool: params.pool });
+  }
   return done({ fromMs, toMs, resolution });
 }

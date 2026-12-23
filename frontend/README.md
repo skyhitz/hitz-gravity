@@ -300,6 +300,17 @@ data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
   vote now, and a webhook for each call and outcome. Information only, not
   advice, and not a validated signal.
 
+- **On-chain lending and leverage** (`OnchainPanels.tsx`): what every pool
+  of Blend, BLNT, Templar and XOXNO holds and lends, the debt XLM backs by
+  day since May 2024 beside the perpetuals, large moves, liquidations,
+  borrowers and the Stellar DeFi map. The data worker measures all of it
+  from the ledgers, and the cards say what it could not read, or match to a
+  borrower. A part the visitor's plan does not open asks for nothing and is
+  named at the end of the section with the plan that opens it
+  (`planReach.ts` reads the plan table; the gate decides). A line that steps
+  because a lender or a pool joined is marked there, so it does not read as
+  growth.
+
 - **Data:** read on every request from the data worker's read-only
   `MarketData` entry point through the `MARKET` service binding
   (`wrangler.toml`). Nothing it returns is stored here; free answers are
@@ -343,7 +354,7 @@ data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
 | Method | Path | What it does |
 | ------ | ---- | ------------ |
 | GET  | `/api/terminal/plans` | Plans, prices, what each sees (public) |
-| GET  | `/api/terminal/data/<dataset>` | `resistance`, `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status`, `defi`, `lending`, `ladder`, `auctions`, `borrowers`, `catalysts` |
+| GET  | `/api/terminal/data/<dataset>` | `resistance`, `overview`, `spreads`, `liquidations`, `liquidation_feed`, `leverage`, `books`, `flows`, `transfers`, `sdf`, `alerts`, `labels`, `status`, `defi`, `lending`, `ladder`, `auctions`, `borrowers`, `onchain_leverage`, `activity`, `catalysts` |
 | GET  | `/api/terminal/me` | The caller's plan, keys, webhooks, payments |
 | POST | `/api/terminal/auth/challenge`, `/auth/verify`, `/auth/logout` | Wallet sign-in |
 | POST | `/api/terminal/checkout`, `/checkout/confirm` | Pay for a plan |

@@ -57,3 +57,6 @@ export const dayYear = (ms: number | string | null | undefined): string => (ms =
 export const tone = (v: number | null | undefined): string => (v === null || v === undefined || v === 0 ? "text-muted" : v > 0 ? "text-green" : "text-red");
 
 export const short = (a: string | null | undefined): string => (a ? `${a.slice(0, 4)}…${a.slice(-4)}` : "n/a");
+
+/** "BLNT, Templar and XOXNO". */
+export const listed = (names: readonly string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);

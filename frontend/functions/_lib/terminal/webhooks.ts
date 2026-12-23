@@ -19,6 +19,7 @@ export const ALERT_KINDS = [
   "spread_spike",
   "onchain_liquidation",
   "debt_near_liquidation",
+  "onchain_move",
   "catalyst",
   // The line of least resistance: each call as it is made, and each outcome (misses included) once scored.
   "resistance_call",
