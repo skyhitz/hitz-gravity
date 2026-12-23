@@ -40,5 +40,21 @@ test("a day a listed protocol was not measured is left out, not drawn as a dip",
 
 test("unpriced rows count as no dollars, and no rows give an empty line", () => {
   assert.deepEqual(comparableTotals([row("2026-11-30", "stellar-amm", null)]).points, [[at("2026-11-30"), 0]]);
-  assert.deepEqual(comparableTotals([]), { points: [], from: null });
+  assert.deepEqual(comparableTotals([]), { points: [], from: null, short: null });
+});
+
+test("days on which a listed protocol was short of a pool are left out, and named", () => {
+  const rows = [
+    row("2026-12-09", "blend-pools-v2", 100),
+    row("2026-12-10", "blend-pools-v2", 40), // its largest borrower moved to a pool not read yet
+    row("2026-12-22", "blend-pools-v2", 10),
+    row("2026-12-23", "blend-pools-v2", 95),
+  ];
+  const out = comparableTotals(rows, [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-22" }]);
+  assert.deepEqual(out.points, [[at("2026-12-09"), 100], [at("2026-12-23"), 95]]);
+  assert.deepEqual([out.from, out.short], [null, { from: "2026-12-10", to: "2026-12-22" }]);
+  // The same days matter only to the protocol they concern, and an older worker names none.
+  assert.equal(comparableTotals([row("2026-12-10", "aquarius-stellar", 5)], [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-22" }]).short, null);
+  assert.deepEqual(comparableTotals(rows).points.length, 4);
+  assert.equal(comparableTotals(rows, undefined).short, null);
 });

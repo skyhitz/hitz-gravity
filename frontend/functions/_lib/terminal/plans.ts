@@ -164,7 +164,7 @@ export const PLANS: Record<PlanId, Plan> = {
       "All history at every resolution",
       "The labeled wallet book: exchanges, SDF, custodians, whales",
       "Every Blend borrower, with collateral, debt and liquidation price",
-      "Every Blend liquidation since 2024, with who filled it",
+      "Blend liquidations since 2024, with who filled each one",
       "Transfers of 1M+ XLM",
       "API keys (10), 1,200 requests a minute, 1,000,000 a day",
       "Alerts to 20 webhooks",
