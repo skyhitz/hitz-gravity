@@ -15,7 +15,7 @@
 // account's.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DEFAULTS, runOnce, type AquariusConfig, type ArbReport, type Io, type Venue } from "./arb.ts";
+import { DEFAULTS, runOnce, type ArbReport, type Io, type RouterConfig, type Venue } from "./arb.ts";
 
 export interface BotVars {
   /** "off" | "dry-run" | "live" (anything else runs dry). */
@@ -32,9 +32,11 @@ export interface BotVars {
   vault: string;
   hitz: string;
   usdcIssuer: string;
-  /** Aquarius's route finder and its router contract. Without both, the bot trades on the SDEX alone. */
+  /** The bot's other markets, next to the SDEX: each one's route finder and its router contract. One is used only with both. */
   aquariusApi?: string;
   aquariusRouter?: string;
+  xoxnoApi?: string;
+  xoxnoRouter?: string;
   /** Optional overrides of the bot's defaults (numbers as strings). */
   minProfitXlm?: string;
   maxTradeXlm?: string;
@@ -86,9 +88,9 @@ function settingsOf(vars: BotVars) {
   };
 }
 
-function aquariusOf(vars: BotVars): AquariusConfig | undefined {
-  const api = (vars.aquariusApi ?? "").trim().replace(/\/$/, "");
-  const router = (vars.aquariusRouter ?? "").trim();
+function routerOf(finder = "", contract = ""): RouterConfig | undefined {
+  const api = finder.trim().replace(/\/$/, "");
+  const router = contract.trim();
   return api && StellarSdk.StrKey.isValidContract(router) ? { api, router } : undefined;
 }
 
@@ -127,7 +129,8 @@ export async function runBot(deps: BotDeps, vars: BotVars): Promise<Record<strin
     vault: vars.vault,
     hitz: vars.hitz,
     usdcIssuer: vars.usdcIssuer,
-    aquarius: aquariusOf(vars),
+    aquarius: routerOf(vars.aquariusApi, vars.aquariusRouter),
+    xoxno: routerOf(vars.xoxnoApi, vars.xoxnoRouter),
     address,
     keypair,
     live: keypair !== undefined,
@@ -299,8 +302,8 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
     paused: paused ?? null,
     strategy:
       "Trades the HITZ Sovereign Vault's XLM/USDC rate back to the market's: when the vault pays more for XLM than it costs on the " +
-      "Stellar DEX or on Aquarius, it buys XLM on the one that sells it for less after fees and sells it into the vault for the USDC " +
-      "it spent (and the mirror image). The market leg goes first and must return more than the vault leg sells; the vault leg must " +
+      "Stellar DEX, on Aquarius or through XOXNO's aggregator, it buys XLM on the one that sells it for the least after fees and sells " +
+      "it into the vault for the USDC it spent (and the mirror image). The market leg goes first and must return more than the vault leg sells; the vault leg must " +
       "pay back what the market leg spent. Own funds, the same fees as everyone.",
     source: "https://github.com/skyhitz/hitz-gravity/blob/main/frontend/functions/_lib/arb.ts",
     docs: "https://docs.skyhitz.io/vault/arbitrage-bot",
@@ -315,6 +318,7 @@ export async function botStatus(deps: BotDeps, vars: BotVars) {
           vault_rate: last.vaultRate ?? null,
           sdex: last.market ?? null,
           aquarius: last.aquarius ?? null,
+          xoxno: last.xoxno ?? null,
           balances: last.balances ?? null,
         }
       : null,

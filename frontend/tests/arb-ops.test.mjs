@@ -10,7 +10,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { botStatus, runBot } from "../functions/_lib/arb-ops.ts";
 import { testDb } from "./helpers/d1.mjs";
 import { fakeKv } from "./helpers/kv.mjs";
-import { AQUARIUS, HITZ, makeLedger, PASSPHRASE, units, USDC_ISSUER, USDC_SAC, VAULT, XLM_SAC } from "./helpers/ledger.mjs";
+import { AQUARIUS, HITZ, makeLedger, PASSPHRASE, units, USDC_ISSUER, USDC_SAC, VAULT, XLM_SAC, XOXNO } from "./helpers/ledger.mjs";
 
 /** The SDEX on Nov 11, 2026: the vault paid 5.9% more for XLM. */
 const SDEX = { bid: 0.1503063, ask: 0.150481 };
@@ -123,17 +123,36 @@ test("the backup RPC servers in the settings carry a run the first one can't", a
   assert.equal(summary.action, "trade", summary.error ?? summary.reason);
 });
 
-test("Aquarius is a market when the settings name its route finder and its router, and only then", async () => {
-  const [aquariusApi, aquariusRouter] = [AQUARIUS.api, AQUARIUS.router];
-  for (const [over, venue] of [[{ aquariusApi, aquariusRouter }, "aquarius"], [{ aquariusApi: `${aquariusApi}/ `, aquariusRouter }, "aquarius"], [{ aquariusApi }, "sdex"], [{ aquariusRouter }, "sdex"], [{ aquariusApi, aquariusRouter: "G123" }, "sdex"], [{}, "sdex"]]) {
+test("Aquarius and XOXNO are markets when the settings name their route finder and their router, and only then", async () => {
+  for (const [venue, { api, router }] of Object.entries({ aquarius: AQUARIUS, xoxno: XOXNO })) {
+    const vars = (a, r) => ({ [`${venue}Api`]: a, [`${venue}Router`]: r });
+    for (const [over, used] of [[vars(api, router), true], [vars(`${api}/ `, router), true], [vars(api), false], [vars(undefined, router), false], [vars(api, "G123"), false], [{}, false]]) {
+      const w = setup();
+      w.ledger.aquarius = w.ledger.xoxno = { bid: 0.1497, ask: 0.1499 };
+      const summary = await w.run(over);
+      assert.equal(summary.action, "trade", summary.error ?? summary.reason);
+      assert.equal(summary.venue, used ? venue : "sdex", JSON.stringify(over));
+      const status = await botStatus(w.deps, w.vars(over));
+      assert.equal(status.recent[0].venue, summary.venue);
+      assert.deepEqual({ aquarius: status.last_run.aquarius, xoxno: status.last_run.xoxno }, { aquarius: null, xoxno: null, ...(used && { [venue]: { bid: 0.1497, ask: 0.1499 } }) });
+    }
+  }
+});
+
+test("a router that takes the money and pays nothing costs one trade: the loss pauses the bot", async () => {
+  for (const [venue, { api, router }] of Object.entries({ aquarius: AQUARIUS, xoxno: XOXNO })) {
     const w = setup();
-    w.ledger.aqua = { bid: 0.1497, ask: 0.1499 };
-    const summary = await w.run(over);
-    assert.equal(summary.action, "trade", summary.error ?? summary.reason);
-    assert.equal(summary.venue, venue, JSON.stringify(over));
-    const status = await botStatus(w.deps, w.vars(over));
-    assert.equal(status.recent[0].venue, venue);
-    assert.deepEqual(status.last_run.aquarius, venue === "aquarius" ? { bid: 0.1497, ask: 0.1499 } : null);
+    w.ledger[venue] = { bid: 0.1497, ask: 0.1499 };
+    w.ledger.onSubmit = () => {
+      w.ledger[venue].keeps = 1;
+    };
+    const settings = { [`${venue}Api`]: api, [`${venue}Router`]: router };
+    await w.run(settings);
+    const [row] = w.rows();
+    assert.ok(row.profit_xlm < -15, `${venue}: logged ${row.profit_xlm} XLM`);
+    assert.match((await w.run(settings)).skipped, /paused/);
+    assert.equal(w.ledger.submitted.length, 2);
+    assert.equal(w.mails.length, 1);
   }
 });
 

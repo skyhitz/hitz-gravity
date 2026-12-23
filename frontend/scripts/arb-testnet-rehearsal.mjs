@@ -17,12 +17,14 @@
 //   6. with the market moved above the vault, a round trip selling USDC;
 //   7. on Aquarius's own testnet router, in a pool that pays more than the
 //      SDEX: a leg that must fail on chain because the pool moved, then a
-//      round trip (skipped with an SDK older than version 16, which can't
-//      read that router's pools).
+//      round trip;
+//   8. the same two through that pool with XOXNO's testnet router (7 and 8
+//      are skipped with an SDK older than version 16, which can't read
+//      Aquarius's testnet pools).
 //
 // Every account is new and funded by friendbot; run it as often as you like.
 // Environment: TESTNET_RPC_URL, TESTNET_HORIZON_URL, TESTNET_AQUARIUS_API,
-// TESTNET_AQUARIUS_ROUTER, MAINNET_RPC_URL.
+// TESTNET_AQUARIUS_ROUTER, TESTNET_XOXNO_ROUTER, MAINNET_RPC_URL.
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -35,6 +37,8 @@ const MAINNET_RPC = process.env.MAINNET_RPC_URL ?? "https://soroban-rpc.mainnet.
 const MAINNET_VAULT = "CDEISYZM526FZJ4PDWNVKD7UHXFO4ATT46K47YTUQAOLWZQV64ANNBWU";
 const AQUARIUS_API = process.env.TESTNET_AQUARIUS_API ?? "https://amm-api-testnet.aqua.network/api/external/v1";
 const AQUARIUS_ROUTER = process.env.TESTNET_AQUARIUS_ROUTER ?? "CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD";
+// The one its testnet server names: https://testnet-stellar-swap.xoxno.com/api/v1/config
+const XOXNO_ROUTER = process.env.TESTNET_XOXNO_ROUTER ?? "CDGKMWUG4AU57SPACUEHBC7IFTXBH4U6FREJYZLEE7WOCGKWFZDEQMTL";
 const PASSPHRASE = StellarSdk.Networks.TESTNET;
 const { xdr } = StellarSdk;
 
@@ -238,7 +242,7 @@ const config = (over = {}) => ({
   ...over,
 });
 const state = async () => ({ ...(await balances(bot.publicKey(), USDC)), pools: await vaultPools(vault, bot.publicKey()) });
-const brief = (r) => JSON.stringify({ action: r.action, reason: r.reason, error: r.error, gapPct: r.gapPct, market: r.market, aquarius: r.aquarius, venue: r.venue, plan: r.plan, hedgeLeg: r.hedgeLeg, vaultLeg: r.vaultLeg, setupLeg: r.setupLeg, profit: r.profit, profitXlm: r.profitXlm }, null, 1);
+const brief = (r) => JSON.stringify({ action: r.action, reason: r.reason, error: r.error, gapPct: r.gapPct, market: r.market, aquarius: r.aquarius, xoxno: r.xoxno, venue: r.venue, plan: r.plan, hedgeLeg: r.hedgeLeg, vaultLeg: r.vaultLeg, setupLeg: r.setupLeg, profit: r.profit, profitXlm: r.profitXlm }, null, 1);
 async function step(title, over, check) {
   log(`\n${title}`);
   const before = await state();
@@ -340,11 +344,11 @@ await step("6.1 the vault pays less for XLM than the SDEX: sell XLM on the SDEX,
   assert.ok(vaultRate(after.pools) > vaultRate(before.pools), "the vault's XLM price came up toward the SDEX");
 });
 
-// ─── Aquarius ────────────────────────────────────────────────────────────────
+// ─── Aquarius, and XOXNO's aggregator ────────────────────────────────────────
 
 // Its testnet contracts run another contract's code by reference, which the SDK reads from version 16 on.
 if (!xdr.ScVal.scvExecutableTag) {
-  log("\n7. skipped: this version of @stellar/stellar-sdk can't read Aquarius's testnet contracts, 16 can");
+  log("\n7 and 8. skipped: this version of @stellar/stellar-sdk can't read Aquarius's testnet contracts, 16 can");
 } else {
   log("\n7. a pool of the test assets on Aquarius's testnet router, where XLM sells for more than on the SDEX");
   const pair = [sac.XLM, sac.USDC].sort((a, b) => Buffer.compare(StellarSdk.StrKey.decodeContract(a), StellarSdk.StrKey.decodeContract(b)));
@@ -368,18 +372,30 @@ if (!xdr.ScVal.scvExecutableTag) {
   log(`  pool ${pool}: XLM at 0.2 USDC`);
   const chainTo = (token) => xdr.ScVal.scvVec([xdr.ScVal.scvVec([tokens, key, address(token)])]);
 
-  // Aquarius's route finder doesn't know a pool this new: this answers in its place, with the pool's own estimate.
+  // Neither route finder knows a pool this new: this answers in their place, with the pool's own estimate.
   const FINDER = "https://route-finder.invalid";
-  async function finder({ body }) {
-    const { token_in_address: from, token_out_address: into, amount } = JSON.parse(body);
-    const out = await ask(pool, "estimate_swap", u32(pair.indexOf(from)), u32(pair.indexOf(into)), u128(amount));
-    return Response.json({ success: true, amount: Number(StellarSdk.scValToNative(out)), swap_chain_xdr: chainTo(into).toXDR("base64") });
+  const estimate = async (from, into, amount) => StellarSdk.scValToNative(await ask(pool, "estimate_swap", u32(pair.indexOf(from)), u32(pair.indexOf(into)), u128(amount)));
+  async function finder(url, init) {
+    if (url.pathname === "/find-path/") {
+      const { token_in_address: from, token_out_address: into, amount } = JSON.parse(init.body);
+      return Response.json({ success: true, amount: Number(await estimate(from, into, amount)), swap_chain_xdr: chainTo(into).toXDR("base64") });
+    }
+    // XOXNO's: the route is a program of one step, "swap all of token 0 for token 1 in the Aquarius pool 2".
+    const { from, to: into, amount_in: amount } = Object.fromEntries(url.searchParams);
+    const entry = (name, val) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val });
+    const route = xdr.ScVal.scvMap([
+      entry("amounts", xdr.ScVal.scvVec([i128(1n)])),
+      entry("assets", xdr.ScVal.scvVec([from, into, pool].map(address))),
+      entry("ops", xdr.ScVal.scvBytes(Buffer.from([1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 2, 0, 1]))),
+    ]);
+    return Response.json({ amountOut: String(await estimate(from, into, amount)), routeXdr: route.toXDR("base64") });
   }
-  const onAquarius = (beforeSend) => ({
-    aquarius: { api: FINDER, router: AQUARIUS_ROUTER },
+  /** A run with one more market; `beforeSend` happens between its look at the prices and its first transaction. */
+  const withMarket = (market, beforeSend) => ({
+    ...market,
     io: {
       fetch: async (input, init) => {
-        if (input.startsWith(FINDER)) return finder(init);
+        if (input.startsWith(FINDER)) return finder(new URL(input), init);
         if (beforeSend && JSON.parse(init?.body ?? "{}").method === "sendTransaction") {
           const first = beforeSend;
           beforeSend = undefined;
@@ -389,21 +405,20 @@ if (!xdr.ScVal.scvExecutableTag) {
       },
     },
   });
-
-  await step("7.1 the pool moves 3% between the bot's look and its leg: the leg fails on chain, the vault is never touched", onAquarius(() => send("someone sells 30 XLM into the pool", admin, swapOnAquarius(chainTo(sac.USDC), sac.XLM, "30"), { soroban: true })), (r, before, after) => {
+  const poolMoves = () => send("someone sells 30 XLM into the pool", admin, swapOnAquarius(chainTo(sac.USDC), sac.XLM, "30"), { soroban: true });
+  const missed = (venue) => (r, before, after) => {
     assert.equal(r.action, "missed", r.error ?? r.reason);
-    assert.equal(r.venue, "aquarius");
+    assert.equal(r.venue, venue);
     assert.equal(r.hedgeLeg.status, "FAILED");
     assert.equal(r.vaultLeg, undefined);
     assert.equal(after.usdc, before.usdc);
     assert.equal(before.xlm - after.xlm, units(r.hedgeLeg.feeXlm), "only the failed transaction's fee is gone");
     assert.equal(r.profitXlm, -Number(r.hedgeLeg.feeXlm), "and the log says so");
     samePools(before, after);
-  });
-
-  await step("7.2 Aquarius pays more for XLM than the SDEX: sell XLM there, then USDC into the vault", onAquarius(), (r, before, after) => {
+  };
+  const traded = (venue) => (r, before, after) => {
     assert.equal(r.action, "trade", r.error ?? r.reason);
-    assert.equal(r.venue, "aquarius");
+    assert.equal(r.venue, venue);
     assert.equal(r.plan.sell, "USDC");
     assert.ok(units(r.plan.hedgeOut) > units(r.plan.sdexOut), "it paid more than the SDEX would have");
     const fees = units(r.hedgeLeg.feeXlm) + units(r.vaultLeg.feeXlm);
@@ -411,7 +426,17 @@ if (!xdr.ScVal.scvExecutableTag) {
     assert.equal(after.xlm - before.xlm, units(r.vaultLeg.received) - units(r.plan.hedgeIn) - fees);
     assert.ok(after.usdc > before.usdc, "USDC grew");
     assert.ok(after.xlm >= before.xlm - fees, "XLM is whole but for the fees");
-  });
+  };
+
+  const aquarius = { aquarius: { api: FINDER, router: AQUARIUS_ROUTER } };
+  await step("7.1 the pool moves 3% between the bot's look and its leg: the leg fails on chain, the vault is never touched", withMarket(aquarius, poolMoves), missed("aquarius"));
+  await step("7.2 Aquarius pays more for XLM than the SDEX: sell XLM there, then USDC into the vault", withMarket(aquarius), traded("aquarius"));
+
+  log("\n8. the same pool through XOXNO's testnet router");
+  const xoxno = { xoxno: { api: FINDER, router: XOXNO_ROUTER } };
+  await send("someone buys XLM from the pool with 60 USDC: it pays more again", admin, swapOnAquarius(chainTo(sac.XLM), sac.USDC, "60"), { soroban: true });
+  await step("8.1 the pool moves between the bot's look and its leg: the bot's own minimum fails the leg on chain", withMarket(xoxno, poolMoves), missed("xoxno"));
+  await step("8.2 XOXNO pays more for XLM than the SDEX: sell XLM there, then USDC into the vault", withMarket(xoxno), traded("xoxno"));
 }
 
 log(`\nRehearsal passed. First round trip: ${first.profitXlm} XLM on ${first.plan.amountIn} XLM sold.`);

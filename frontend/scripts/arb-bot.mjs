@@ -21,8 +21,8 @@
 //
 // The account needs XLM. A live run adds the USDC trustline if it is missing
 // and converts half the XLM to USDC on the market, since a round trip uses
-// both: it buys back on the SDEX or Aquarius the asset the vault overpays
-// for, then sells it into the vault.
+// both: it buys back on the SDEX, on Aquarius or through XOXNO's aggregator
+// the asset the vault overpays for, then sells it into the vault.
 
 import { Keypair } from "@stellar/stellar-sdk";
 import { DEFAULTS, runOnce } from "../functions/_lib/arb.ts";
@@ -39,6 +39,7 @@ const MAINNET = {
   hitz: "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU",
   usdcIssuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
   aquarius: { api: "https://amm-api.aqua.network/api/external/v1", router: "CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK" },
+  xoxno: { api: "https://stellar-swap.xoxno.com/api/v1", router: "CCVENFSVCBYDHVOACFZXMNNYVOZ3LKXPZYU5LUI4N7KTXOKRVYD7F3TR" },
 };
 
 function option(name) {

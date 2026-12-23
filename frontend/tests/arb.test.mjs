@@ -10,8 +10,8 @@ import { readFileSync } from "node:fs";
 import { mock, test } from "node:test";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { swap } from "../app/lib/vaultMath.ts";
-import { aquariusSwap, bookOf, bookPays, pathPaymentReceived, planTrade, returnValueOf, runOnce } from "../functions/_lib/arb.ts";
-import { AQUARIUS, BACKUP_RPC, botConfig, HITZ, MAINNET_POOLS, makeLedger, units, USDC_SAC, XLM_SAC } from "./helpers/ledger.mjs";
+import { aquariusSwap, bookOf, bookPays, pathPaymentReceived, planTrade, returnValueOf, runOnce, xoxnoSwap } from "../functions/_lib/arb.ts";
+import { AQUARIUS, BACKUP_RPC, botConfig, HITZ, MAINNET_POOLS, makeLedger, ROUTER_FEES, units, USDC_SAC, XLM_SAC, XOXNO } from "./helpers/ledger.mjs";
 
 const POOLS = MAINNET_POOLS.map((p) => ({ ...p, updated: 0n }));
 /** The SDEX on Nov 11, 2026: the vault paid 5.9% more for XLM. */
@@ -411,184 +411,319 @@ test("a vault leg whose return value can't be read is still a finished trade", a
   assert.ok(Math.abs(report.profitXlm - gained) < 1e-4, `reported ${report.profitXlm}, gained ${gained}`);
 });
 
-// ─── Aquarius ────────────────────────────────────────────────────────────────
+// ─── Markets behind a router: Aquarius, and XOXNO's aggregator ───────────────
 
-/** A world where Aquarius can be traded too, at `aqua`'s prices. */
-function withAquarius(aqua, options) {
+/** Their settings, the call that swaps there, and what it is charged. */
+const ROUTERS = {
+  aquarius: { settings: AQUARIUS, type: "swap_chained", fee: ROUTER_FEES.swap_chained + 200n },
+  xoxno: { settings: XOXNO, type: "execute_strategy", fee: ROUTER_FEES.execute_strategy + 200n },
+};
+/** 0.4% under the SDEX's ask. */
+const CHEAPER = { bid: 0.1497, ask: 0.14988 };
+
+/** A world with more markets than the SDEX, at these prices: `{ aquarius: { bid, ask }, xoxno: { bid, ask } }`. */
+function withRouters(prices, options) {
   const w = world(options);
-  w.ledger.aqua = aqua;
-  return { ...w, run: (overrides) => w.run({ aquarius: AQUARIUS, ...overrides }) };
+  Object.assign(w.ledger, structuredClone(prices));
+  const settings = Object.fromEntries(Object.keys(prices).map((venue) => [venue, ROUTERS[venue].settings]));
+  return { ...w, run: (overrides) => w.run({ ...settings, ...overrides }) };
 }
 
-test("when Aquarius sells XLM for less, the buy-back goes through its router, and the profit counts its fee", async () => {
-  // 0.4% under the SDEX's ask.
-  const { ledger, address, run } = withAquarius({ bid: 0.1497, ask: 0.14988 });
-  const before = ledger.account(address);
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.deepEqual(ledger.submitted.map((e) => [e.type, e.tx.sequence, e.status]), [["swap_chained", "1001", "SUCCESS"], ["swap", "1002", "SUCCESS"]]);
-  assert.equal(report.venue, "aquarius");
-  assert.equal(units(report.plan.sdexOut), ledger.sdexOut(false, units(report.plan.hedgeIn)));
-  const [hedge, vault] = ledger.submitted;
-  assert.equal(hedge.call.tokenIn, USDC_SAC);
-  assert.equal(hedge.call.amountIn, vault.call.minOut, "the vault must pay back what the router took");
-  assert.ok(hedge.call.minOut > vault.call.amountIn, "and the router more than the vault leg sells");
-  assert.equal(units(report.hedgeLeg.received), hedge.received);
-  assert.equal(units(report.hedgeLeg.feeXlm), 28_678n);
-  // What the account really gained, against the SDEX alone for the same vault.
-  const after = ledger.account(address);
-  const gained = gainOf(before, after);
-  assert.ok(after.usdc >= before.usdc, "USDC is whole");
-  assert.ok(Math.abs(report.profitXlm - gained) < 1e-6, `reported ${report.profitXlm}, gained ${gained}`);
-  assert.ok(gained > 0.34735 + 0.05, `gained ${gained} XLM; the SDEX alone earns 0.34735`);
-});
+for (const [venue, { type, fee }] of Object.entries(ROUTERS)) {
+  const callsTo = (ledger) => ledger.calls.filter((c) => c.startsWith(venue)).length;
 
-test("the mirror: when Aquarius pays more for XLM, the XLM is sold there", async () => {
-  const { ledger, address, run } = withAquarius({ bid: 0.1707, ask: 0.171 }, { sdex: { bid: 0.17, ask: 0.1702 } });
-  const before = ledger.account(address);
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [["swap_chained", "SUCCESS"], ["swap", "SUCCESS"]]);
-  assert.equal(ledger.submitted[0].call.tokenIn, XLM_SAC);
-  const after = ledger.account(address);
-  assert.ok(after.usdc > before.usdc, "USDC grew");
-  assert.ok(after.xlm >= before.xlm - 28_678n - 21_652n, "XLM is whole but for the fees");
-});
-
-test("a better price that doesn't cover Aquarius's higher fee stays on the SDEX", async () => {
-  // 0.014% better on 16 XLM is 0.0024 XLM; its call costs 0.0029 more than a payment.
-  const barely = { bid: 0.1503, ask: 0.15046 };
-  const { ledger, run } = withAquarius(barely);
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.equal(report.venue, "sdex");
-  assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"]);
-  assert.deepEqual(report.aquarius, barely);
-  assert.equal(ledger.calls.filter((c) => c.startsWith("aquarius")).length, 2, "its prices settle it: no route is asked for");
-  // The same when only the simulation shows it, after the route finder promised more.
-  const promised = withAquarius({ ...barely, says: { bid: 0.1497, ask: 0.1499 } });
-  assert.equal((await promised.run()).venue, "sdex");
-  assert.deepEqual(sent(promised.ledger), ["pathPaymentStrictSend", "swap"]);
-});
-
-test("a gap that only Aquarius's price opens is traded", async () => {
-  // The SDEX is in line with the vault; Aquarius sells XLM 6% lower.
-  const { ledger, run } = withAquarius({ bid: 0.1503, ask: 0.1505 }, { sdex: { bid: 0.1595, ask: 0.1597 } });
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [["swap_chained", "SUCCESS"], ["swap", "SUCCESS"]]);
-});
-
-test("a trade that only Aquarius's promise made worth it is dropped when its route doesn't hold to it", async () => {
-  const { ledger, run } = withAquarius({ bid: 0.1595, ask: 0.1597, says: { bid: 0.1503, ask: 0.1505 } }, { sdex: { bid: 0.1595, ask: 0.1597 } });
-  const report = await run();
-  assert.equal(report.action, "none");
-  assert.match(report.reason, /Aquarius/);
-  assert.deepEqual(sent(ledger), []);
-});
-
-test("a rebalance goes where it pays more, too", async () => {
-  const sdex = { bid: 0.1595, ask: 0.1597 };
-  // It can wait for a quieter ledger, so it bids no more than the usual.
-  for (const [aqua, type, bid] of [[{ bid: 0.1599, ask: 0.1601 }, "swap_chained", 100_000n], [{ bid: 0.1593, ask: 0.1599 }, "pathPaymentStrictSend", 10_000n]]) {
-    const { ledger, address, run } = withAquarius(aqua, { sdex, funds: { xlm: "1000", usdc: "1" } });
+  test(`${venue}: when it sells XLM for less, the buy-back goes through its router, and the profit counts its fee`, async () => {
+    const { ledger, address, run } = withRouters({ [venue]: CHEAPER });
+    const before = ledger.account(address);
     const report = await run();
-    assert.equal(report.action, "rebalance", report.error ?? report.reason);
-    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status, e.bid]), [[type, "SUCCESS", bid]]);
-    assert.equal(report.venue, type === "swap_chained" ? "aquarius" : "sdex");
-    assert.equal(units(report.hedgeLeg.received), ledger.submitted[0].received);
-    assert.ok(usdcShare(ledger.account(address), sdex) > 0.45);
-  }
-});
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.tx.sequence, e.status]), [[type, "1001", "SUCCESS"], ["swap", "1002", "SUCCESS"]]);
+    assert.equal(report.venue, venue);
+    assert.equal(units(report.plan.sdexOut), ledger.sdexOut(false, units(report.plan.hedgeIn)));
+    const [hedge, vault] = ledger.submitted;
+    assert.equal(hedge.call.tokenIn, USDC_SAC);
+    assert.equal(hedge.call.amountIn, vault.call.minOut, "the vault must pay back what the router took");
+    assert.ok(hedge.call.minOut > vault.call.amountIn, "and the router more than the vault leg sells");
+    assert.equal(hedge.call.minOut, units(report.plan.hedgeMin), "a minimum of the bot's own");
+    assert.equal(units(report.hedgeLeg.received), hedge.received);
+    assert.equal(units(report.hedgeLeg.feeXlm), fee);
+    // What the account really gained, against the SDEX alone for the same vault.
+    const after = ledger.account(address);
+    const gained = gainOf(before, after);
+    assert.ok(after.usdc >= before.usdc, "USDC is whole");
+    assert.ok(Math.abs(report.profitXlm - gained) < 1e-6, `reported ${report.profitXlm}, gained ${gained}`);
+    assert.ok(gained > 0.34735 + 0.05, `gained ${gained} XLM; the SDEX alone earns 0.34735`);
+  });
 
-test("the simulation of the route decides, not what the route finder promised", async () => {
-  const promises = { bid: 0.1535, ask: 0.1465 };
-  const { ledger, address, run } = withAquarius({ bid: 0.149, ask: 0.1512, says: promises });
-  const before = ledger.account(address);
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.equal(report.venue, "sdex");
-  assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"]);
-  // And the trade is the one the SDEX alone calls for.
-  assert.ok(Math.abs(gainOf(before, ledger.account(address)) - 0.34735) < 0.0005);
-});
-
-test("without an answer worth using from Aquarius, the SDEX carries the trade, and the report says why", async () => {
-  const good = { bid: 0.1497, ask: 0.1499 };
-  const cases = [
-    ["no route", (l) => (l.aqua = null)],
-    ["HTTP 500", (l) => (l.fail = (call) => (call.startsWith("aquarius") ? 500 : undefined))],
-    ["HTTP 429", (l) => (l.rateLimit = (call) => call.startsWith("aquarius"))],
-    ["a route that ends in another token", (l) => (l.aqua = { ...good, endsIn: HITZ })],
-    ["a router that refuses", (l) => (l.aqua = { ...good, fails: true })],
-    // Its testnet pools run another contract's code by reference, which SDK 15 can't read.
-    ["a pool in a format newer than the SDK", (l) => (l.aqua = { ...good, transactionData: "bmV3ZXI=" })],
-  ];
-  for (const [what, breakIt] of cases) {
-    const { ledger, run } = withAquarius(good);
-    breakIt(ledger);
+  test(`${venue}: the mirror: when it pays more for XLM, the XLM is sold there`, async () => {
+    const { ledger, address, run } = withRouters({ [venue]: { bid: 0.1707, ask: 0.171 } }, { sdex: { bid: 0.17, ask: 0.1702 } });
+    const before = ledger.account(address);
     const report = await run();
-    assert.equal(report.action, "trade", `${what}: ${report.error ?? report.reason}`);
-    assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"], what);
-    assert.ok(report.aquarius.note, `${what}: no word on why Aquarius was left out`);
-    assert.ok(ledger.calls.filter((c) => c.startsWith("aquarius")).length <= 3, `${what}: asked again and again`);
-  }
-});
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[type, "SUCCESS"], ["swap", "SUCCESS"]]);
+    assert.equal(ledger.submitted[0].call.tokenIn, XLM_SAC);
+    const after = ledger.account(address);
+    assert.ok(after.usdc > before.usdc, "USDC grew");
+    assert.ok(after.xlm >= before.xlm - fee - 21_652n, "XLM is whole but for the fees");
+  });
 
-test("an Aquarius that doesn't answer holds the run up for three seconds, no more", async () => {
-  mock.timers.enable({ apis: ["setTimeout"] });
-  try {
-    const { ledger, run } = withAquarius({ bid: 0.1497, ask: 0.1499 });
-    ledger.hang = (call) => {
-      if (!call.startsWith("aquarius")) return false;
-      setImmediate(() => mock.timers.tick(3_000));
-      return true;
-    };
+  test(`${venue}: a better price that doesn't cover its router's higher fee stays on the SDEX`, async () => {
+    // 0.014% better on 16 XLM is 0.0024 XLM; the router's call costs at least 0.0028 more than a payment.
+    const barely = { bid: 0.1503, ask: 0.15046 };
+    const { ledger, run } = withRouters({ [venue]: barely });
     const report = await run();
     assert.equal(report.action, "trade", report.error ?? report.reason);
     assert.equal(report.venue, "sdex");
-  } finally {
-    mock.timers.reset();
+    assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"]);
+    assert.deepEqual(report[venue], barely);
+    assert.equal(callsTo(ledger), 2, "its prices settle it: no route is asked for");
+    // The same when only the simulation shows it, after the route finder promised more.
+    const promised = withRouters({ [venue]: { ...barely, says: { bid: 0.1497, ask: 0.1499 } } });
+    assert.equal((await promised.run()).venue, "sdex");
+    assert.deepEqual(sent(promised.ledger), ["pathPaymentStrictSend", "swap"]);
+  });
+
+  test(`${venue}: selling XLM, the fee is weighed in USDC`, async () => {
+    // On 15.6 XLM, 0.0008 USDC more at one price and 0.0003 at the other; the fee is 0.0005 USDC on Aquarius, 0.0007 on XOXNO.
+    for (const [bid, winner] of [[0.17005, venue], [0.17002, "sdex"]]) {
+      const { run } = withRouters({ [venue]: { bid, ask: 0.1703, says: { bid: 0.1707, ask: 0.1703 } } }, { sdex: { bid: 0.17, ask: 0.1702 } });
+      const report = await run();
+      assert.equal(report.action, "trade", report.error ?? report.reason);
+      assert.equal(report.venue, winner, `at ${bid}: ${report[venue].note}`);
+    }
+  });
+
+  test(`${venue}: a gap that only its price opens is traded`, async () => {
+    // The SDEX is in line with the vault; the other market sells XLM 6% lower.
+    const { ledger, run } = withRouters({ [venue]: { bid: 0.1503, ask: 0.1505 } }, { sdex: { bid: 0.1595, ask: 0.1597 } });
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[type, "SUCCESS"], ["swap", "SUCCESS"]]);
+  });
+
+  test(`${venue}: a trade that only its promise made worth it is dropped when its route doesn't hold to it`, async () => {
+    const { ledger, run } = withRouters({ [venue]: { bid: 0.1595, ask: 0.1597, says: { bid: 0.1503, ask: 0.1505 } } }, { sdex: { bid: 0.1595, ask: 0.1597 } });
+    const report = await run();
+    assert.equal(report.action, "none");
+    assert.match(report.reason, new RegExp(`only at ${venue}'s price`, "i"));
+    assert.deepEqual(sent(ledger), []);
+  });
+
+  test(`${venue}: a rebalance goes where it pays more, too`, async () => {
+    const sdex = { bid: 0.1595, ask: 0.1597 };
+    // It can wait for a quieter ledger, so it bids no more than the usual.
+    for (const [prices, by, bid] of [[{ bid: 0.1599, ask: 0.1601 }, type, 100_000n], [{ bid: 0.1593, ask: 0.1599 }, "pathPaymentStrictSend", 10_000n]]) {
+      const { ledger, address, run } = withRouters({ [venue]: prices }, { sdex, funds: { xlm: "1000", usdc: "1" } });
+      const report = await run();
+      assert.equal(report.action, "rebalance", report.error ?? report.reason);
+      assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status, e.bid]), [[by, "SUCCESS", bid]]);
+      assert.equal(report.venue, by === type ? venue : "sdex");
+      assert.equal(units(report.hedgeLeg.received), ledger.submitted[0].received);
+      assert.ok(usdcShare(ledger.account(address), sdex) > 0.45);
+    }
+  });
+
+  test(`${venue}: the simulation of the route decides, not what the route finder promised`, async () => {
+    const promises = { bid: 0.1535, ask: 0.1465 };
+    const { ledger, address, run } = withRouters({ [venue]: { bid: 0.149, ask: 0.1512, says: promises } });
+    const before = ledger.account(address);
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.equal(report.venue, "sdex");
+    assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"]);
+    // And the trade is the one the SDEX alone calls for.
+    assert.ok(Math.abs(gainOf(before, ledger.account(address)) - 0.34735) < 0.0005);
+  });
+
+  test(`${venue}: without an answer worth using, the SDEX carries the trade, and the report says why`, async () => {
+    const cases = [
+      ["no route", null, /no route|404/],
+      ["HTTP 403", {}, /403/, 403],
+      ["HTTP 429", {}, /429/, 429],
+      ["HTTP 500", {}, /500/, 500],
+      ["a web page in place of an answer", {}, /JSON/, 200],
+      ["a route that ends in another token", { endsIn: HITZ }, /another token/],
+      ["a router that refuses", { fails: true }, /its swap fails/],
+      // Aquarius's testnet pools run another contract's code by reference, which SDK 15 can't read.
+      ["a pool in a format newer than the SDK", { transactionData: "bmV3ZXI=" }, /./],
+      ...(venue === "xoxno"
+        ? [
+            ["a route in another version", { version: 2 }, /a form the bot doesn't know/],
+            ["an answer without a route", { route: undefined }, /./],
+            ["a route that isn't one", { route: "bmV3ZXI=" }, /./],
+          ]
+        : []),
+    ];
+    for (const [what, how, says, status] of cases) {
+      const { ledger, run } = withRouters({ [venue]: how && { ...CHEAPER, ...how } });
+      ledger.fail = (call) => (call.startsWith(venue) ? status : undefined);
+      const report = await run();
+      assert.equal(report.action, "trade", `${what}: ${report.error ?? report.reason}`);
+      assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"], what);
+      assert.match(report[venue].note ?? "", says, what);
+      assert.ok(callsTo(ledger) <= 3, `${what}: asked again and again`);
+    }
+  });
+
+  test(`${venue}: a route finder that doesn't answer holds the run up for three seconds, no more`, async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const { ledger, run } = withRouters({ [venue]: CHEAPER });
+      ledger.hang = (call) => {
+        if (!call.startsWith(venue)) return false;
+        setImmediate(() => mock.timers.tick(3_000));
+        return true;
+      };
+      const report = await run();
+      assert.equal(report.action, "trade", report.error ?? report.reason);
+      assert.equal(report.venue, "sdex");
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  test(`${venue}: when its price moves before the buy-back lands, the vault is never touched`, async () => {
+    const { ledger, address, run } = withRouters({ [venue]: CHEAPER });
+    const before = ledger.account(address);
+    const pools = structuredClone(ledger.pools);
+    ledger.onSubmit = () => {
+      ledger[venue] = { bid: 0.1547, ask: 0.155 };
+    };
+    const report = await run();
+    assert.equal(report.action, "missed");
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[type, "FAILED"]]);
+    assert.deepEqual(ledger.pools, pools);
+    const after = ledger.account(address);
+    assert.equal(after.usdc, before.usdc);
+    assert.equal(after.xlm, before.xlm - fee, "only the failed call's fee is gone");
+  });
+
+  test(`${venue}: what a leg delivered is read from the token's own transfers, and is its minimum when they can't be read`, async () => {
+    const { ledger, run } = withRouters({ [venue]: CHEAPER });
+    ledger.omitMeta = true;
+    // A pool on the way that records its events in a format newer than the SDK.
+    ledger.otherEvents = ["bmV3ZXI="];
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.equal(report.venue, venue);
+    assert.equal(units(report.hedgeLeg.received), ledger.submitted[0].received);
+
+    const blind = withRouters({ [venue]: CHEAPER });
+    blind.ledger.omitEvents = true;
+    const second = await blind.run();
+    assert.equal(second.action, "trade", second.error ?? second.reason);
+    assert.equal(units(second.hedgeLeg.received), blind.ledger.submitted[0].call.minOut);
+    assert.ok(units(second.hedgeLeg.received) <= blind.ledger.submitted[0].received);
+  });
+
+  test(`${venue}: a router that keeps part of what it says it paid is left out`, async () => {
+    // It says 0.4% more than the SDEX pays, and hands over 1% less than it says.
+    const { ledger, run } = withRouters({ [venue]: { ...CHEAPER, keeps: 0.01 } });
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.deepEqual(sent(ledger), ["pathPaymentStrictSend", "swap"]);
+  });
+
+  test(`${venue}: a router that turns on the bot once it has looked: the books show what really came in`, async () => {
+    const { ledger, address, run } = withRouters({ [venue]: CHEAPER });
+    const before = ledger.account(address);
+    ledger.onSubmit = () => {
+      ledger[venue].keeps = 1;
+    };
+    const report = await run();
+    assert.equal(report.hedgeLeg.received, "0");
+    const gained = gainOf(before, ledger.account(address));
+    assert.ok(gained < -15, `gained ${gained} XLM`);
+    assert.ok(Math.abs(report.profitXlm - gained) < 1e-6, `reported ${report.profitXlm}, gained ${gained}`);
+  });
+
+  test(`${venue}: a leg that needs more instructions than its simulation counted still lands`, async () => {
+    // Its pools' prices moved, and the swap crosses one more step on its way: a third more than was counted.
+    const { ledger, run } = withRouters({ [venue]: CHEAPER });
+    ledger.extraInstructions = (entry) => (entry.type === type ? 2_000_000 : 0);
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[type, "SUCCESS"], ["swap", "SUCCESS"]]);
+  });
+
+  test(`${venue}: its leg pays its way into a busy ledger too`, async () => {
+    const { ledger, run } = withRouters({ [venue]: CHEAPER });
+    ledger.surge = () => 800_000n;
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[type, "SUCCESS"], ["swap", "SUCCESS"]]);
+    assert.equal(units(report.hedgeLeg.feeXlm), fee - 200n + 800_000n);
+  });
+}
+
+test("with both worth it, the buy-back goes where it returns the most after the network fee", async () => {
+  const at = (ask) => ({ bid: 0.1497, ask });
+  const cases = [
+    // 0.07% cheaper on 16 XLM: 0.0107 XLM.
+    [at(0.1499), at(0.1498), "xoxno", "aquarius"],
+    [at(0.1498), at(0.1499), "aquarius", "xoxno"],
+    // XOXNO 0.0005 XLM cheaper: its call costs 0.0012 XLM more.
+    [at(0.1499), at(0.149895), "aquarius", "xoxno"],
+  ];
+  for (const [aquarius, xoxno, winner, loser] of cases) {
+    const { ledger, run } = withRouters({ aquarius, xoxno });
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.equal(report.venue, winner);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[ROUTERS[winner].type, "SUCCESS"], ["swap", "SUCCESS"]]);
+    assert.equal(report[winner].note, undefined);
+    assert.match(report[loser].note, /less after its fee/);
   }
 });
 
-test("when Aquarius's price moves before the buy-back lands, the vault is never touched", async () => {
-  const { ledger, address, run } = withAquarius({ bid: 0.1497, ask: 0.1499 });
-  const before = ledger.account(address);
-  const pools = structuredClone(ledger.pools);
-  ledger.onSubmit = () => {
-    ledger.aqua = { bid: 0.1547, ask: 0.155 };
+test("when one of them can't do what it promised, the other carries the trade", async () => {
+  for (const [failing, holding] of [["aquarius", "xoxno"], ["xoxno", "aquarius"]]) {
+    const { ledger, run } = withRouters({ [failing]: { ...CHEAPER, fails: true }, [holding]: CHEAPER });
+    const report = await run();
+    assert.equal(report.action, "trade", report.error ?? report.reason);
+    assert.equal(report.venue, holding);
+    assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [[ROUTERS[holding].type, "SUCCESS"], ["swap", "SUCCESS"]]);
+    assert.ok(report[failing].note);
+  }
+});
+
+test("what the bot authorizes for a real route is what mainnet's own simulation asks for, and no more", () => {
+  // Two routes from each on Dec 22 and 23, 2026 (through one pool, and through several), as the RPC recorded them.
+  const real = (venue) => Object.entries(JSON.parse(readFileSync(new URL(`./fixtures/arb-${venue}.json`, import.meta.url), "utf8"))).filter(([way]) => /To/.test(way));
+  const swaps = {
+    aquarius: (answer, swap) => aquariusSwap({ ...swap, router: AQUARIUS.router, chain: StellarSdk.xdr.ScVal.fromXDR(answer.swap_chain_xdr, "base64") }),
+    xoxno: (answer, swap) => xoxnoSwap({ ...swap, router: XOXNO.router, route: answer.routeXdr }),
   };
-  const report = await run();
-  assert.equal(report.action, "missed");
-  assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [["swap_chained", "FAILED"]]);
-  assert.deepEqual(ledger.pools, pools);
-  const after = ledger.account(address);
-  assert.equal(after.usdc, before.usdc);
-  assert.equal(after.xlm, before.xlm - 28_678n, "only the failed call's fee is gone");
-});
-
-test("a buy-back on Aquarius whose return value can't be read counts for its minimum", async () => {
-  const { ledger, run } = withAquarius({ bid: 0.1497, ask: 0.1499 });
-  ledger.omitMeta = true;
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.equal(units(report.hedgeLeg.received), ledger.submitted[0].call.minOut);
-  assert.ok(units(report.hedgeLeg.received) <= ledger.submitted[0].received);
-});
-
-test("what the bot authorizes for a real Aquarius route is what mainnet's own simulation asks for, and no more", () => {
-  // Two routes from its find-path API on Dec 22, 2026 (one pool, and three), as the RPC recorded them.
-  const real = JSON.parse(readFileSync(new URL("./fixtures/arb-aquarius.json", import.meta.url), "utf8"));
-  for (const { amountIn, answer, authXdr } of [real.usdcToXlm, real.xlmToUsdc]) {
-    const recorded = StellarSdk.xdr.SorobanAuthorizationEntry.fromXDR(authXdr, "base64");
-    const args = recorded.rootInvocation().function().contractFn().args();
-    const [user, , tokenIn] = args.map((a) => StellarSdk.scValToNative(a));
-    const op = aquariusSwap({ router: AQUARIUS.router, user, chain: StellarSdk.xdr.ScVal.fromXDR(answer.swap_chain_xdr, "base64"), tokenIn, amountIn: BigInt(amountIn), minOut: 1n });
-    const [entry, ...more] = op.body().invokeHostFunctionOp().auth();
-    assert.equal(more.length, 0);
-    assert.equal(entry.toXDR("base64"), authXdr);
+  for (const [venue, swap] of Object.entries(swaps)) {
+    const routes = real(venue);
+    assert.equal(routes.length, 2);
+    for (const [way, { amountIn, answer, authXdr }] of routes) {
+      const [user] = StellarSdk.xdr.SorobanAuthorizationEntry.fromXDR(authXdr, "base64").rootInvocation().function().contractFn().args();
+      const [tokenIn, tokenOut] = way === "usdcToXlm" ? [USDC_SAC, XLM_SAC] : [XLM_SAC, USDC_SAC];
+      const op = swap(answer, { user: StellarSdk.scValToNative(user), tokenIn, tokenOut, amountIn: BigInt(amountIn), minOut: 1n });
+      const [entry, ...more] = op.body().invokeHostFunctionOp().auth();
+      assert.equal(more.length, 0);
+      assert.equal(entry.toXDR("base64"), authXdr, `${venue} ${way}`);
+    }
   }
+});
+
+test("a route with no room for a minimum of the bot's own is refused", () => {
+  // The route's header points to its minimum with one byte.
+  const { xdr } = StellarSdk;
+  const swap = (count) => {
+    const entry = (name, val) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val });
+    const route = xdr.ScVal.scvMap([
+      entry("amounts", xdr.ScVal.scvVec(Array.from({ length: count }, () => StellarSdk.nativeToScVal(1n, { type: "i128" })))),
+      entry("assets", xdr.ScVal.scvVec([USDC_SAC, XLM_SAC].map((a) => StellarSdk.Address.fromString(a).toScVal()))),
+      entry("ops", xdr.ScVal.scvBytes(Buffer.from([1, 0, 1, 0, 0, 0, 0, 0, 0, 0]))),
+    ]);
+    return xoxnoSwap({ router: XOXNO.router, user: StellarSdk.Keypair.random().publicKey(), route: route.toXDR("base64"), tokenIn: USDC_SAC, tokenOut: XLM_SAC, amountIn: 1n, minOut: 7n });
+  };
+  const args = swap(255).body().invokeHostFunctionOp().hostFunction().invokeContract().args();
+  const { amounts, ops } = StellarSdk.scValToNative(xdr.ScVal.fromXDR(StellarSdk.scValToNative(args[2])));
+  assert.equal(amounts[ops[3]], 7n);
+  assert.throws(() => swap(256), /route/);
 });
 
 // ─── Fee surges ──────────────────────────────────────────────────────────────
@@ -625,15 +760,6 @@ test("...and the vault leg, up to half of what is left", async () => {
   const [, dear] = both.ledger.submitted;
   const [, usual] = ledger.submitted;
   assert.ok(Math.abs(xlm(usual.bid - dear.bid) - 0.08 / 2) < 0.0005, `bid ${xlm(usual.bid)}, then ${xlm(dear.bid)} after paying 0.08 XLM`);
-});
-
-test("an Aquarius leg pays its way in too", async () => {
-  const { ledger, run } = withAquarius({ bid: 0.1497, ask: 0.14988 });
-  ledger.surge = () => 800_000n;
-  const report = await run();
-  assert.equal(report.action, "trade", report.error ?? report.reason);
-  assert.deepEqual(ledger.submitted.map((e) => [e.type, e.status]), [["swap_chained", "SUCCESS"], ["swap", "SUCCESS"]]);
-  assert.equal(units(report.hedgeLeg.feeXlm), 28_478n + 800_000n);
 });
 
 test("a surge dearer than the trade is worth is left alone, at no cost", async () => {
@@ -781,7 +907,7 @@ test("Cloudflare's own errors in front of Horizon are asked again", async () => 
 test("a simulation is used even when it lists ledger changes the SDK can't read", async () => {
   // Aquarius's testnet pools run another contract's code by reference, a format newer than the SDK. The
   // RPC lists such a pool among what a swap would change; the bot has no use for that list.
-  const { ledger, run } = withAquarius({ bid: 0.1547, ask: 0.1499 });
+  const { ledger, run } = withRouters({ aquarius: { bid: 0.1547, ask: 0.1499 } });
   ledger.stateChanges = [{ type: "updated", key: "bmV3ZXI=", before: "bmV3ZXI=", after: "bmV3ZXI=" }];
   const report = await run();
   assert.equal(report.action, "trade", report.error ?? report.reason);
