@@ -12,16 +12,17 @@ when XLM moves against USDC elsewhere, the vault's rate lags until someone
 trades it back. The bot is that someone. Every five minutes it:
 
 1. Reads the vault's pools, its own balances, and the market: the order book
-   of the Stellar DEX (SDEX) and the prices of Aquarius, the largest pools on
-   Soroban.
+   of the Stellar DEX (SDEX), and the prices of Soroban's pools from Aquarius,
+   the largest exchange there, and from XOXNO, an aggregator that looks
+   through Soroswap, Phoenix, SushiSwap and others too.
 2. Sizes the round trip that earns the most: sell XLM into the vault and buy
    it back on the market, or the mirror image with USDC. It runs the exact port
    of the contract's math ([`vaultMath.ts`](app/lib/vaultMath.ts)) over a
    log-spaced scan refined by a golden-section search, as the
    [integration guide](../contracts/sovereign-vault/INTEGRATION.md#arbitrage)
    describes.
-3. Picks where to buy back: on the SDEX or on Aquarius, whichever returns more
-   for that exact size after its network fee.
+3. Picks where to buy back: on the SDEX, on Aquarius or through XOXNO,
+   whichever returns the most for that exact size after its network fee.
 4. Simulates the vault swap, which also says what the network will charge. It
    goes ahead only if the profit after fees is at least 0.02 XLM and 0.3% of
    the trade. The swap's compute budget is the simulation's count plus 500,000
@@ -33,17 +34,20 @@ trades it back. The bot is that someone. Every five minutes it:
    spent.
 
 Both minimums are enforced on chain, so a round trip that finishes is a
-profit, in both assets, whatever happened in between. The one exception is a
-fee surge, below.
+profit, in both assets, whatever happened in between. The exceptions, both
+below, are a fee surge and a router that breaks its word.
 
-### Two markets
+### Three markets
 
-The buy-back goes to whichever market returns more for it after fees, the SDEX
-or Aquarius. That is usually the SDEX. At a random moment the two are about
-even: in quotes taken every minute for over an hour on Dec 22, 2026, Aquarius
-paid more 45% of the time. But the bot trades when the price has just moved,
-and the SDEX moves first: of its 53 trades of Dec 15 to 22, 2026, Aquarius's
-main pool would have paid more for one.
+The buy-back goes to whichever market returns the most for it after fees: the
+SDEX, Aquarius, or the pools XOXNO finds. That is usually the SDEX. At a
+random moment the three are close: in quotes taken every minute for half an
+hour on Dec 23, 2026, at three sizes each way, the SDEX paid the most 53% of
+the time, Aquarius 28% and XOXNO 19%. On average Aquarius added 0.06% to what
+the SDEX alone paid, and XOXNO another 0.01%. But the bot trades when the price
+has just moved, and the SDEX moves first: of its 53 trades of Dec 15 to 22,
+2026, Aquarius's main pool would have paid more for one, and XOXNO's routes for
+two, going by what its real swaps paid that week.
 
 - **The SDEX** is read as its order book, 50 offers a side, and the leg goes
   straight from one asset to the other. Horizon's path finder also offers
@@ -52,26 +56,32 @@ main pool would have paid more for one.
   that took one failed, against 3 of 261 direct ones, and the ones that landed
   got no better price. When the classic liquidity pool of XLM and USDC pays
   more than the book, the network fills the payment from it on its own.
-- **Aquarius** is asked for its best route, which can cross several pools.
-  That answer is only a suggestion: the simulation of the route says what it
-  pays. The bot writes the authorization itself, for one transfer of the
-  amount being sold to Aquarius's router, so the network refuses anything
-  else. The minimum, though, is the router's to enforce, not the network's as
-  on the SDEX: a fault in Aquarius's contracts could cost the bot what it
-  sends there. A swap costs about 0.003 XLM in network fees (0.007 across four
-  pools), against 0.00001 on the SDEX, and the comparison counts that.
-  Aquarius is an extra, never a dependency: it gets three seconds to answer,
-  and without it the run goes on with the SDEX.
+- **Aquarius and XOXNO** each have a server that finds a route, which can cross
+  several pools, and a contract, the router, that trades along it. What the
+  server says is only a suggestion: the simulation of the route says what it
+  pays and what the network charges for it. That is usually 0.003 to 0.005
+  XLM, now and then far more, against 0.00001 on the SDEX, and the comparison
+  counts it. Both are extras, never a dependency: each server gets three
+  seconds to answer, and without them the run goes on with the SDEX.
 
-There is no aggregator in between. Soroswap's needs a key and takes 0.1% of
-every swap, about twice what the SDEX's spread costs the bot. XOXNO's needs no
-key, and its router took no fee from swaps made without a partner. But its
-routes pay about what Aquarius's do: 0.02% more than Aquarius's main pool
-alone, at the median of its 51 XLM/USDC swaps of Dec 16 to 22, 2026. That
-would have won 2 of the bot's 53 trades, worth under 1% of that week's profit.
-The pools an aggregator adds change little: Soroswap's and Phoenix's beat both
-markets in 1% of the quotes above, and on the 53 trades neither Soroswap's nor
-SushiSwap's would have paid more once.
+A router holds the bot's money for one swap, so the bot trusts it with no more
+than that:
+
+- The bot writes the authorization itself: one transfer, of the amount being
+  sold, to the router. The network refuses anything else.
+- It writes its own minimum into the call, in XOXNO's case into the route
+  itself. That minimum is the router's to enforce, though, not the network's
+  as on the SDEX, and the owners of both routers can change their code: a
+  fault or a bad update could cost the bot what it sends there.
+- So what a swap paid is read from the asset's own record of the transfer,
+  never from what the router says. A router that kept the money shows as a
+  loss, and Skyhitz's guards (below) pause the bot.
+
+XOXNO can split a swap between several paths. The bot asks for one: at its
+sizes a split paid no more once its dearer call was paid for. Soroswap's own
+aggregator is left out: it needs a key and takes 0.1% of every swap, about
+twice what the SDEX's spread costs the bot. XOXNO's needs no key, takes nothing
+from a swap made without a partner, and goes through Soroswap's pools too.
 
 ### Why the market leg goes first
 
@@ -83,9 +93,9 @@ and moves only when someone trades it. So the uncertain leg goes first, while
 failing is cheap:
 
 - If the buy-back doesn't go through, the bot has lost that leg's network fee
-  at most: usually 0.00001 XLM on the SDEX, 0.003 on Aquarius. Nothing reached
-  the vault, so its fee (2% at least) was never paid on a quote that vanished.
-  The next run tries again.
+  at most: usually 0.00001 XLM on the SDEX, 0.003 to 0.005 through a router.
+  Nothing reached the vault, so its fee (2% at least) was never paid on a quote
+  that vanished. The next run tries again.
 - If the buy-back lands and the vault leg doesn't (it expires unseen, or
   fails on chain), the bot simulates the vault leg again and sends it once
   more, with the same minimum. If that fails too, or the vault now pays less
@@ -162,9 +172,9 @@ trades as soon as its costs are covered keeps the price closer and pays
 more. Skyhitz runs the bot to keep the vault's prices honest and to give it
 steady activity, not for the profit, so the floor is low: 0.02 XLM after
 fees, about nine times what a round trip costs in network fees when it buys
-back on the SDEX, four times on Aquarius. Everything scales with the vault's
-depth: at ten times today's, the same bot would make about 12 round trips a
-day, $50 for itself and $400 in fees for the vault over the same months.
+back on the SDEX, three or four times through a router. Everything scales with
+the vault's depth: at ten times today's, the same bot would make about 12 round
+trips a day, $50 for itself and $400 in fees for the vault over the same months.
 
 Live, from Nov 16 to Dec 22, 2026, it finished 296 round trips and made
 10.4 XLM, about what the
@@ -195,9 +205,10 @@ ARB_BOT_SECRET=S... node --experimental-strip-types scripts/arb-bot.mjs --live -
 
 Options: `--min-profit <xlm>` (default 0.02) and `--max-trade <xlm>` (default
 150). `RPC_URL` (one server, or several separated by commas) and `HORIZON_URL`
-change the endpoints. Each run prints a JSON report: the vault's rate, the
-SDEX's bid and ask, Aquarius's, the gap, the plan, the `venue` of the market
-leg (`sdex` or `aquarius`), and both transactions. Its `action` is one of:
+change the endpoints. Each run prints a JSON report: the vault's rate, the bid
+and ask of the SDEX, Aquarius and XOXNO, the gap, the plan, the `venue` of the
+market leg (`sdex`, `aquarius` or `xoxno`), and both transactions. Its `action`
+is one of:
 
 | Action | What happened |
 |---|---|
@@ -228,8 +239,8 @@ Two scripts check the bot before real money does:
 # assets, plays the SDEX with a market maker's offers, and runs the bot live
 # through a trustline, a rebalance, a round trip each way and a bad quote.
 # With @stellar/stellar-sdk 16 (older ones can't read Aquarius's testnet
-# contracts), also through a pool on Aquarius: a leg that fails and one that
-# lands.
+# contracts), also through a pool on Aquarius, by Aquarius's router and by
+# XOXNO's: with each, a leg that fails and one that lands.
 node --experimental-strip-types scripts/arb-testnet-rehearsal.mjs
 
 # The strategy on past prices: what any setting would have done.
@@ -254,9 +265,10 @@ offset from the data cron. Its account and every trade are public at
   other account, and runs dry without one.
 - `ARB_BOT_MIN_PROFIT_XLM` and `ARB_BOT_MAX_TRADE_XLM` override the floor and
   the cap; `/api/v1/bot` shows the settings in force.
-- `AQUARIUS_API` and `AQUARIUS_ROUTER` switch Aquarius on; without either the
-  bot trades on the SDEX alone. `RPC_BACKUP_URLS` lists the Soroban RPC
-  servers it asks when `RPC_URL` doesn't answer.
+- `AQUARIUS_API` with `AQUARIUS_ROUTER` switches Aquarius on, and `XOXNO_API`
+  with `XOXNO_ROUTER` XOXNO; without them the bot trades on the SDEX alone.
+  `RPC_BACKUP_URLS` lists the Soroban RPC servers it asks when `RPC_URL`
+  doesn't answer.
 - Every action is logged in D1 (`arb_runs`, [migration 0004](migrations/0004_arb_bot.sql))
   and the last run in KV.
 - Guards: the bot pauses itself for 24 hours after three round trips in a day

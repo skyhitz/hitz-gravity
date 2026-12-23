@@ -138,8 +138,9 @@ an arbitrageur trades it back, and anyone may: the integration guide
 documents the calls and how to size a trade. Skyhitz runs an open-source bot
 that does it every five minutes from a public account
 (`https://skyhitz.io/api/v1/bot`), paying the same fees as everyone. It buys
-the asset the vault overpays for on the Stellar DEX or Aquarius, whichever is
-cheaper, then sells it into the vault, with on-chain minimums on both legs.
+the asset the vault overpays for wherever it is cheapest (the Stellar DEX,
+Aquarius or the pools XOXNO's aggregator finds), then sells it into the vault,
+with on-chain minimums on both legs.
 
 Replayed on the Stellar DEX's real prices from June 12 to November 11,
 2026, at the vault's depth of November 11: without a bot the vault's XLM

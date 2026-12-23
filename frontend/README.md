@@ -262,15 +262,17 @@ snapshot. `/mcp` is listed in `run_worker_first` next to `/api/*`.
 
 Skyhitz's own arbitrage of the vault runs in the Worker on a second cron
 (`2-59/5 * * * *`): `functions/_lib/arb.ts` is the strategy and its two legs
-(the buy-back first, on the Stellar DEX or Aquarius, then the vault swap),
+(the buy-back first, on the Stellar DEX, on Aquarius or through XOXNO's
+aggregator, whichever returns the most, then the vault swap),
 `functions/_lib/arb-ops.ts` the cron run around it (D1 log in `arb_runs`,
 guards, alerts, status), `functions/_lib/arb-worker.ts` the Worker's bindings,
 and `scripts/arb-bot.mjs` runs the same strategy from Node for anyone.
 `ARB_BOT_MODE` (`off` / `dry-run` / `live`) and `ARB_BOT_ADDRESS` are vars;
 the key is a secret (`npx wrangler secret put ARB_BOT_SECRET`);
 `ARB_BOT_MIN_PROFIT_XLM` and `ARB_BOT_MAX_TRADE_XLM` are optional overrides,
-`AQUARIUS_API` and `AQUARIUS_ROUTER` the second market, `RPC_BACKUP_URLS` the
-RPC servers it falls back to.
+`AQUARIUS_API` with `AQUARIUS_ROUTER` and `XOXNO_API` with `XOXNO_ROUTER` the
+markets next to the Stellar DEX, `RPC_BACKUP_URLS` the RPC servers it falls
+back to.
 
 Before changing the bot's live path, run `pnpm test` (it trades against a
 simulated network in `tests/arb.test.mjs` and `tests/arb-ops.test.mjs`) and

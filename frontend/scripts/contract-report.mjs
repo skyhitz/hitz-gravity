@@ -1136,7 +1136,7 @@ async function generateReport(yyyymm = currentYM()) {
     const since = bot.firstLive >= startISO ? `went live on ${bot.firstLive.slice(0, 10)}` : `has run live since ${bot.firstLive.slice(0, 10)}`;
     push(
       `Skyhitz's open-source bot (\`${shortAddr(ARB_BOT)}\`, \`frontend/ARB_BOT.md\`) ${since}. It keeps the vault's XLM/USDC rate ` +
-        "in line with the market: when the vault pays more for one asset than it costs on the Stellar DEX or on Aquarius, it buys " +
+        "in line with the market: when the vault pays more for one asset than it costs on the Stellar DEX, on Aquarius or through XOXNO's aggregator, it buys " +
         "the asset there and sells it into the vault. Its vault legs swap one asset for another through HITZ inside the vault, so they count among the " +
         "vault's swaps above and never appear among the HITZ transfers."
     );
