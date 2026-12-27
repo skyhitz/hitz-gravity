@@ -649,10 +649,10 @@ company's domain can lapse and be registered by somebody else, a mistyped
 provider name can belong to a stranger, and some providers give an address
 that was deleted, or unused for a year, to the next person who asks. So a
 claim pays itself only at the mail providers listed in
-`functions/_lib/claim-providers.ts`, each with the page where it says that it
-doesn't. At any other domain the user signs in as usual, is told that the
-claim is checked by hand, and `SUPPORT_EMAIL` gets one email a day with who it
-is, what is owed and the command that releases it:
+`functions/_lib/claim-providers.ts`, each with the page where it says what
+becomes of a deleted address. At any other domain the user signs in as usual,
+is told that the claim is checked by hand, and `SUPPORT_EMAIL` gets one email
+a day with who it is, what is owed and the command that releases it:
 
 ```bash
 npx wrangler d1 execute hitz-data --remote --command "INSERT INTO claim_releases (address, note) VALUES ('G...', 'how it was checked')"

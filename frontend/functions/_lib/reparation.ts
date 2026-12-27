@@ -208,6 +208,15 @@ export async function redeemPendingReparation(
   const stored = await readReparation(env, email);
   if (!stored || stored.status === "redeemed") return null;
 
+  /** The claim is paid in full: put that on its record and tell the operator, whose email the user doesn't wait for. */
+  const settled = async (record: ReparationRecord): Promise<ClaimResult> => {
+    const { amount, xlmAmount, txHash, xlmTxHash } = record;
+    await saveReparation(env, email, record);
+    ctx.waitUntil(notifyClaimSuccess(env, { email, publicKey: address, amount, xlmAmount, txHash: txHash!, xlmTxHash }));
+    ctx.waitUntil(maybeAlertLowBalance(env));
+    return paidClaim(record);
+  };
+
   try {
     const record = await withPayments(env, address, stored);
     if (record.status !== "redeemed") {
@@ -235,23 +244,18 @@ export async function redeemPendingReparation(
       if (!stored.txHash) await saveReparation(env, email, { ...record, txHash });
       xlmTxHash = await payOnce(env.DB, { address, leg: "xlm", amount: xlm }, { outcome, send: (signed) => sendXlmFromSponsor(env, address, xlm, signed) });
     }
-    const redeemed = { ...record, status: "redeemed" as const, txHash, xlmTxHash, error: undefined };
-    await saveReparation(env, email, redeemed);
-
-    // In the background: the user doesn't wait for the operator's email.
-    ctx.waitUntil(notifyClaimSuccess(env, { email, publicKey: address, amount: record.amount, xlmAmount: xlm, txHash, xlmTxHash }));
-    ctx.waitUntil(maybeAlertLowBalance(env));
-
-    return paidClaim(redeemed);
+    return await settled({ ...record, status: "redeemed", txHash, xlmTxHash, error: undefined });
   } catch (err) {
     const error = forLog(err);
-    // Another request is paying this claim, or a payment is still on its way: the record is that one's to write.
-    const pending = err instanceof PayoutPending;
-    // Another request may also have paid it by now. If the ledger can't say, the record stays as it is.
+    // It may be paid all the same: by another request, or by this one, which didn't hear the ledger's last answer.
+    // If the ledger can't say, the record stays as it is.
     const now = await withPayments(env, address, { ...stored, status: "failed", error }).catch(() => null);
-    if (now && !pending) await saveReparation(env, email, now);
-    if (now?.status === "redeemed") return paidClaim(now);
-    if (!pending) console.error(`[reparation] a claim for ${address} was not paid: ${error}`);
+    if (now?.status === "redeemed") return await settled(now);
+    // While another request pays this claim, or a payment is still on its way, the record is that one's to write.
+    if (!(err instanceof PayoutPending)) {
+      if (now) await saveReparation(env, email, now);
+      console.error(`[reparation] a claim for ${address} was not paid: ${error}`);
+    }
     return { status: "later", ...unpaid(now ?? stored) };
   }
 }

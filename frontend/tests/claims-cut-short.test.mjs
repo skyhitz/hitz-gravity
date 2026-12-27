@@ -77,7 +77,8 @@ async function claimCutShort(cut, at) {
   await signIn();
   wait(600);
   await signIn();
-  return { steps: request.steps, alone, received: received(), record: JSON.parse(await w.env.MAGIC_LINKS.get(`reparation:${ALICE}`)).status };
+  const told = w.mails.some((m) => m.to === "operator@example.com" && m.text.includes("52.177089"));
+  return { steps: request.steps, alone, received: received(), record: JSON.parse(await w.env.MAGIC_LINKS.get(`reparation:${ALICE}`)).status, told };
 }
 
 for (const [fate, cut] of Object.entries(CUTS)) {
@@ -86,9 +87,13 @@ for (const [fate, cut] of Object.entries(CUTS)) {
     const paid = [52.177089, 10.5];
     const { steps, alone } = await claimCutShort(null, null);
     assert.deepEqual(alone, paid, "the first sign-in pays when nothing cuts it short");
+    const untold = [];
     for (let at = 0; at < steps; at++) {
-      const { received, record } = await claimCutShort(cut, at);
+      const { received, record, told } = await claimCutShort(cut, at);
       assert.deepEqual({ at, received, record }, { at, received: paid, record: "redeemed" });
+      if (!told) untold.push(at);
     }
+    // The operator hears of it as well, unless the Worker stops between the claim's record and that email.
+    assert.ok(untold.length <= (fate === "is the last one the Worker takes" ? 1 : 0), `no email after step ${untold}`);
   });
 }

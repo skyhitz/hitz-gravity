@@ -8,9 +8,10 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { payOnce, PayoutPending } from "../functions/_lib/claim-ledger.ts";
 import { paysItself } from "../functions/_lib/claim-providers.ts";
 import { testDb } from "./helpers/d1.mjs";
-import { deploy, wait } from "./helpers/worker.mjs";
+import { deploy, SITE, wait } from "./helpers/worker.mjs";
 
 const { paymentOutcome } = await import("../functions/_lib/stellar.ts");
+const { POST: verify } = await import("../functions/api/auth/verify.ts");
 
 const ALICE = "alice@gmail.com";
 const OWED = { amount: "52.177089", xlmAmount: "10.5" };
@@ -39,6 +40,18 @@ const received = async (w, email = ALICE) => {
   return [w.net.received(to, "HITZ"), w.net.received(to, "XLM")];
 };
 const record = async (w, email = ALICE) => JSON.parse(await w.env.MAGIC_LINKS.get(`reparation:${email}`));
+/** Put a leg of a claim in the ledger as paid. */
+const paidBefore = async (w, email, leg, hash) =>
+  w.env.DB.raw.prepare("INSERT INTO claim_payouts (address, leg, amount, status, tx_hash, updated_at) VALUES (?, ?, '1', 'paid', ?, '')").run(await w.addressOf(email), leg, hash);
+
+/** Every question to the ledger of claims fails. */
+function ledgerDown(w, message = "D1_ERROR: the database is overloaded") {
+  const { prepare } = w.env.DB;
+  w.env.DB.prepare = (sql) => {
+    if (sql.includes("claim_payouts")) throw new Error(message);
+    return prepare(sql);
+  };
+}
 
 /** Run `work` without its errors on the test's output, and return what they said. */
 async function quietly(work) {
@@ -188,6 +201,7 @@ test("Horizon refusing to answer isn't an answer", async () => {
   for (const path of ["/", "/transactions/ab", "/ledgers/5"]) {
     for (const status of [429, 500, 503]) await assert.rejects(outcome({ [path]: [status] }), /Horizon answered/, `${path} ${status}`);
   }
+  await assert.rejects(outcome({ "/transactions/ab": [200, {}] }), /unreadable/, "it has the payment, but doesn't say what became of it");
 });
 
 test("a payment's hash is in the ledger before the network gets it", async () => {
@@ -244,6 +258,31 @@ test("a claim that was paid is reported as paid even when its record can't be wr
     return put(key, ...rest);
   };
   await quietly(async () => assert.equal((await signIn(w)).status, "paid"));
+  assert.deepEqual(await received(w), [52.177089, 10.5]);
+});
+
+test("while the ledger can't say what was paid, nothing is, and the record stays as it is", async () => {
+  const w = await deploy();
+  await campaign(w, ALICE);
+  const before = await record(w);
+  ledgerDown(w);
+  await quietly(async () => assert.deepEqual(await signIn(w), { status: "later", ...OWED }));
+  assert.deepEqual([await record(w), w.net.sent.length], [before, 0]);
+});
+
+test("a claim is paid even if its owner closes the page meanwhile", async () => {
+  const w = await deploy();
+  await campaign(w, ALICE);
+  const request = new Request(`${SITE}/api/auth/verify`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: SITE },
+    body: JSON.stringify({ token: w.linkFor(ALICE), confirm: true }),
+  });
+  const kept = [];
+  const underWay = new Promise((resolve) => (w.net.onSend = resolve));
+  const answer = verify(request, w.env, { waitUntil: (work) => kept.push(work) });
+  assert.equal(await Promise.race([underWay.then(() => "paying"), answer.then((res) => res.status)]), "paying");
+  await Promise.all(kept); // all that the runtime waits for once nobody waits for the answer
   assert.deepEqual(await received(w), [52.177089, 10.5]);
 });
 
@@ -345,23 +384,32 @@ test("a claim half paid before the ledger existed gets its other half only", asy
   assert.equal((await campaign(w, ALICE)).status, 409);
   assert.equal((await signIn(w)).status, "paid");
   assert.deepEqual(await received(w), [0, 10.5]);
+
+  // The other way round, and only the ledger knows.
+  await campaign(w, "bob@gmail.com");
+  await paidBefore(w, "bob@gmail.com", "xlm", "aa");
+  assert.equal((await signIn(w, "bob@gmail.com")).status, "paid");
+  assert.deepEqual(await received(w, "bob@gmail.com"), [52.177089, 0]);
 });
 
 test("what the ledger has as paid waits for no check", async () => {
-  const w = await deploy();
   const email = "someone@company.example";
-  await campaign(w, email);
-  const address = await w.addressOf(email);
-  const paidBefore = (leg, hash) => w.env.DB.raw.prepare("INSERT INTO claim_payouts (address, leg, amount, status, tx_hash, updated_at) VALUES (?, ?, '1', 'paid', ?, '')").run(address, leg, hash);
-  paidBefore("hitz", "aa");
-  assert.deepEqual(await signIn(w, email), { status: "held", xlmAmount: "10.5" }, "only what is still owed");
-  const told = () => w.mails.filter((m) => m.to === "operator@example.com" && m.text.includes("claim_releases"));
-  assert.match(told()[0].text, /claim of 10\.5 XLM/);
+  for (const [first, second, owed, sum] of [
+    ["hitz", "xlm", { xlmAmount: "10.5" }, /claim of 10\.5 XLM\./],
+    ["xlm", "hitz", { amount: "52.177089" }, /claim of 52\.177089 HITZ\./],
+  ]) {
+    const w = await deploy();
+    await campaign(w, email);
+    await paidBefore(w, email, first, first);
+    assert.deepEqual(await signIn(w, email), { status: "held", ...owed }, "only what is still owed");
+    const told = () => w.mails.filter((m) => m.to === "operator@example.com" && m.text.includes("claim_releases"));
+    assert.match(told()[0].text, sum);
 
-  paidBefore("xlm", "bb");
-  assert.deepEqual(await signIn(w, email), { status: "paid", ...OWED, txHash: "aa", xlmTxHash: "bb" });
-  assert.equal((await record(w, email)).status, "redeemed");
-  assert.deepEqual([told().length, w.net.sent.length], [1, 0]);
+    await paidBefore(w, email, second, second);
+    assert.deepEqual(await signIn(w, email), { status: "paid", ...OWED, txHash: "hitz", xlmTxHash: "xlm" });
+    assert.equal((await record(w, email)).status, "redeemed");
+    assert.deepEqual([told().length, w.net.sent.length], [1, 0]);
+  }
 });
 
 test("a claim at any other mail domain waits until the operator has checked it", async () => {
@@ -392,12 +440,24 @@ test("a domain is trusted by its exact name", () => {
 });
 
 test("what goes to the log about a claim names nobody", async () => {
-  const w = await deploy();
-  await campaign(w, ALICE);
-  w.net.rpcDown = () => true;
-  const said = await quietly(async () => assert.equal((await signIn(w)).status, "later"));
-  assert.match(said, /was not paid/);
-  assert.ok(!said.includes("alice"), said);
+  const failing = (store, name, when) => {
+    const real = store[name];
+    store[name] = async (...args) => (when(args[0]) ? Promise.reject(new Error(`${name} failed for alice@gmail.com`)) : real(...args));
+  };
+  const situations = [
+    [ALICE, "later", /was not paid/, (w) => ledgerDown(w, "no row for alice@gmail.com")],
+    [ALICE, "paid", /was not saved/, (w) => failing(w.env.MAGIC_LINKS, "put", (key) => key.startsWith("reparation:"))],
+    [ALICE, "paid", /support notify email failed/, (w) => failing(w.env.SEND_EMAIL, "send", (mail) => mail.to === "operator@example.com")],
+    ["alice@company.example", "held", /email about held-claim failed/, (w) => failing(w.env.SEND_EMAIL, "send", (mail) => mail.to === "operator@example.com")],
+  ];
+  for (const [email, status, about, goWrong] of situations) {
+    const w = await deploy();
+    await campaign(w, email);
+    goWrong(w);
+    const said = await quietly(async () => assert.equal((await signIn(w, email)).status, status));
+    assert.match(said, about);
+    assert.ok(!said.includes("alice"), said);
+  }
 });
 
 test("the migration writes down the claims paid before it", () => {

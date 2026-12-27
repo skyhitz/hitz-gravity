@@ -17,12 +17,13 @@
 // address, and look up who runs the mail servers of each domain (MX records).
 // The name alone says little: outlook.co.uk and yahoo.hr are not run by
 // Microsoft or Yahoo, and yahoo.co.jp is another company's. All of these were
-// checked on 27 Dec 2026.
+// checked on 27 Dec 2026. Apple's word is the weakest: it blocks a deleted
+// address for years, but doesn't say forever.
 
 const PROVIDERS = `
   Google, "can't be used by anyone in the future", support.google.com/mail/answer/61177:
     gmail.com googlemail.com
-  Microsoft, "can't be associated with any Microsoft account again", support.microsoft.com/en-us/outlook/add-or-remove-an-email-alias-in-outlook-com:
+  Microsoft, "can't be associated with any Microsoft account again", support.microsoft.com/es-es/outlook/add-or-remove-an-email-alias-in-outlook-com (in Spanish; the English page is gone):
     hotmail.com hotmail.at hotmail.be hotmail.ca hotmail.ch hotmail.cl hotmail.co.id hotmail.co.il
     hotmail.co.jp hotmail.co.nz hotmail.co.th hotmail.co.uk hotmail.co.za hotmail.com.ar hotmail.com.au
     hotmail.com.br hotmail.com.hk hotmail.com.my hotmail.com.tr hotmail.com.tw hotmail.com.vn hotmail.cz
@@ -42,9 +43,9 @@ const PROVIDERS = `
     yahoo.com.ve yahoo.com.vn yahoo.cz yahoo.de yahoo.dk yahoo.es yahoo.fi yahoo.fr yahoo.gr yahoo.hu yahoo.ie
     yahoo.in yahoo.it yahoo.lt yahoo.lv yahoo.nl yahoo.no yahoo.pl yahoo.pt yahoo.ro yahoo.rs yahoo.se
     yahoo.sk ymail.com rocketmail.com myyahoo.com
-  AOL, run by Yahoo, "your old username won't be available", help.aol.com/articles/my-account-was-deleted:
+  AOL, run by Yahoo, "You can't use it again, and neither can anyone else", help.aol.com/articles/close-your-account:
     aol.com aim.com verizon.net
-  Apple, no new account with it "for several years", support.apple.com/102559:
+  Apple, no new Apple Account with the address "for several years", support.apple.com/102559:
     icloud.com me.com mac.com
   Proton, "generally can't be recovered or assigned to a new account", proton.me/support/inactive-accounts:
     proton.me protonmail.com protonmail.ch pm.me
