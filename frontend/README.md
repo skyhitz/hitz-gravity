@@ -125,9 +125,11 @@ pnpm test           # Logic tests (Node 22.6+): gateway policy, rate limits, res
 
 Every push to `main` that touches `frontend/` or `WHITEPAPER.md` (the build
 writes it into the site as `/whitepaper.md`) deploys itself:
-`.github/workflows/deploy-frontend.yml` runs the tests, builds, applies
-pending D1 migrations and runs `wrangler deploy`. Start it by hand from the
-Actions tab ("Deploy frontend", Run workflow) to redeploy `main`. It needs
+`.github/workflows/deploy-frontend.yml` runs the tests and builds in one job,
+then applies pending D1 migrations and runs `wrangler deploy` in another. Only
+the second gets the Cloudflare token, and it runs no package but wrangler,
+which is pinned in [`.github/wrangler`](../.github/wrangler). Start it by hand
+from the Actions tab ("Deploy frontend", Run workflow) to redeploy `main`. It needs
 two secrets in the repository's "Cloudflare" environment: `CLOUDFLARE_API_TOKEN`, a token from the "Edit
 Cloudflare Workers" template with Account, D1, Edit added, and
 `CLOUDFLARE_ACCOUNT_ID`.

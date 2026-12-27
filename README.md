@@ -152,6 +152,8 @@ reports/                      Monthly on-chain activity reports
 .github/workflows/deploy-frontend.yml  Deploys skyhitz.io on every push to main that touches frontend/
 .github/workflows/deploy-docs.yml  Deploys docs.skyhitz.io on every push to main that changes what it's built from
 .github/workflows/data-health.yml  Daily check that ingestion, prices and the bot are running
+.github/workflows/check-workflows.yml  Checks these files against the rules in .github/workflows.test.mjs
+.github/wrangler/             The wrangler both deploys run, pinned by its lockfile
 deploy.sh                     Initial mainnet deploy script (kept for history)
 AUDIT.md                      Security review of the vault and token v2, production checklist
 WHITEPAPER.md                 Canonical text of the whitepaper

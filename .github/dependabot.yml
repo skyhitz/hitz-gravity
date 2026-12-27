@@ -1,0 +1,29 @@
+# Proposes updates of what the workflows run and pin: the actions, by commit,
+# and wrangler, by lockfile. One pull request a month for each, and nothing
+# younger than two weeks, so that a bad release has time to be found out.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # Its version is that of the stellar-cli the contracts are built with, so
+      # it moves with them, by hand.
+      - dependency-name: "stellar-expert/soroban-build-workflow*"
+
+  - package-ecosystem: npm
+    directory: /.github/wrangler
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      wrangler:
+        patterns: ["*"]
