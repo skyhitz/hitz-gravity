@@ -33,13 +33,17 @@ class Statement {
   }
 }
 
-/** A fresh database with every migration in migrations/ applied, in order. */
-export function testDb() {
+/**
+ * A fresh database with every migration in migrations/ applied, in order. With
+ * `before` ("0008"), only the ones before that; `migrate` applies the rest.
+ */
+export function testDb({ before = "~" } = {}) {
   const db = new DatabaseSync(":memory:");
-  for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
-    db.exec(readFileSync(join(MIGRATIONS, file), "utf8"));
-  }
+  const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+  const apply = (some) => some.forEach((file) => db.exec(readFileSync(join(MIGRATIONS, file), "utf8")));
+  apply(files.filter((f) => f < before));
   return {
+    migrate: () => apply(files.filter((f) => f >= before)),
     prepare: (sql) => new Statement(db, sql),
     batch: async (statements) => Promise.all(statements.map((s) => s.all())),
     /** Test-only escape hatch for arranging and inspecting rows. */

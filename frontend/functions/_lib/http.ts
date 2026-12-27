@@ -2,7 +2,7 @@
 // error — {error: string} — so the client has one parsing path to worry
 // about. Success shapes are endpoint-specific.
 
-import { readText } from "./guard.ts";
+import { forLog, isJson, readText } from "./guard.ts";
 import { callerBucket } from "./rate-limit.ts";
 
 export function json<T>(data: T, init?: ResponseInit): Response {
@@ -23,8 +23,14 @@ export function unauthorized(msg = "unauthorized"): Response {
   return json({ error: msg }, { status: 401 });
 }
 
-export function serverError(msg: string): Response {
-  return json({ error: msg }, { status: 500 });
+/**
+ * 500 for something that broke on our side. The cause goes to the Worker's
+ * log, without email addresses; the caller is told `say` and nothing of the
+ * internals.
+ */
+export function serverError(where: string, cause: unknown, say = "Something went wrong on our side. Try again shortly."): Response {
+  console.error(`[${where}]`, forLog(cause));
+  return json({ error: say }, { status: 500 });
 }
 
 /**
@@ -32,8 +38,7 @@ export function serverError(msg: string): Response {
  * or a body over the size cap (guard.ts).
  */
 export async function readJson<T = unknown>(req: Request): Promise<T | null> {
-  const ct = req.headers.get("Content-Type") || "";
-  if (!ct.includes("application/json")) return null;
+  if (!isJson(req)) return null;
   try {
     return JSON.parse(await readText(req)) as T;
   } catch {

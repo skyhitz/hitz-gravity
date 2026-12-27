@@ -28,6 +28,7 @@ import {
 import { renderClaimEmail } from "./email/templates/claim";
 import { renderLegacyReparationEmail } from "./email/templates/legacy-reparation";
 import { renderMagicLinkEmail } from "./email/templates/magic-link";
+import { forLog } from "./guard.ts";
 import type { Env } from "./types";
 
 interface MailAddress {
@@ -59,6 +60,27 @@ export async function sendMail(env: Env, args: SendArgs): Promise<void> {
   await env.SEND_EMAIL.send(message);
 }
 
+const DAY_S = 86_400;
+
+/** One email per kind per day to SUPPORT_EMAIL; failures are logged, never thrown. */
+export async function alertOnce(env: Env, kind: string, subject: string, text: string): Promise<void> {
+  if (!env.SUPPORT_EMAIL) return;
+  const key = `alert:${kind}`;
+  if (await env.MAGIC_LINKS.get(key)) return;
+  await env.MAGIC_LINKS.put(key, "1", { expirationTtl: DAY_S });
+  try {
+    await sendMail(env, {
+      to: { email: env.SUPPORT_EMAIL },
+      subject,
+      text,
+      html: `<p>${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>`,
+    });
+  } catch (err) {
+    console.error(`[alert] email about ${kind.split(":")[0]} failed: ${forLog(err)}`);
+    await env.MAGIC_LINKS.delete(key).catch(() => {});
+  }
+}
+
 export {
   renderClaimEmail,
   renderClaimNotifyEmail,
@@ -66,14 +88,3 @@ export {
   renderLowBalanceAlertEmail,
   renderMagicLinkEmail,
 };
-
-// ─── Validation ──────────────────────────────────────────────────────────
-
-// RFC 5322 compliance isn't the goal — we just want "clearly an email", and
-// the actual delivery step is the final truth. This catches typos early
-// without rejecting weird-but-valid addresses.
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-export function isValidEmail(raw: string): boolean {
-  return EMAIL_RE.test(raw.trim());
-}

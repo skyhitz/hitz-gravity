@@ -1,8 +1,7 @@
 // Browser-side client for the Worker gateway.
 //
-// Also re-exports a shared email-validation predicate used by both the
-// modal and SendToEmail so the two code paths agree on what counts as
-// "valid enough to bother submitting".
+// Also re-exports the check of an email address that the Worker makes, so
+// the app and the server agree on what counts as one.
 //
 // Endpoints are all same-origin, so the session cookie rides along
 // automatically via `credentials: "include"`. Each helper returns a
@@ -11,13 +10,7 @@
 
 import type * as StellarSdk from "@stellar/stellar-sdk";
 
-// ─── Shared email predicate ──────────────────────────────────────────────
-// Mirrors the server-side check in functions/_lib/email.ts. Not a full
-// RFC-5322 parser — just "looks like an email, bail out early on typos".
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export function isValidEmail(raw: string): boolean {
-  return EMAIL_RE.test(raw.trim());
-}
+export { isValidEmail } from "./emailAddress";
 
 export interface GatewayOk<T> {
   ok: true;
@@ -64,26 +57,30 @@ export function login(email: string) {
   });
 }
 
-export function verify(token: string) {
-  return call<{
-    email: string;
-    publicKey: string;
-    /**
-     * Set when a pending legacy-reparation record was redeemed during
-     * this verify call. Null on every other login. The verify page uses
-     * this to flash a "you just claimed N HITZ (+ M XLM)" confirmation
-     * before the redirect home.
-     *
-     * `xlmAmount` / `xlmTxHash` are populated only for v6+ campaigns
-     * where the reparation includes a native-XLM leg alongside HITZ.
-     */
-    redeemed: {
-      amount: string;
-      txHash: string;
-      xlmAmount?: string;
-      xlmTxHash?: string;
-    } | null;
-  }>(`/api/auth/verify?token=${encodeURIComponent(token)}`);
+/** What became of a legacy-reparation claim at sign-in. Amounts are display units. */
+export interface Claim {
+  /** "paid" now, "held" until we have checked it, or "later": not this time, the next sign-in tries again. */
+  status: "paid" | "held" | "later";
+  amount: string;
+  /** Set only for campaigns with a native-XLM leg alongside HITZ. */
+  xlmAmount?: string;
+}
+
+/** The answer to a sign-in link: whose account it is, to be confirmed first, or the session it started. */
+export type VerifyAnswer =
+  | { confirm: true; email: string }
+  | { confirm?: undefined; email: string; publicKey: string; claim: Claim | null };
+
+/**
+ * Sign in with the token of an emailed link. In a browser that didn't ask for
+ * the link the answer is a question, and nothing has happened yet: once the
+ * person agrees to sign in as that address, call again with `confirm`.
+ */
+export function verify(token: string, confirm = false) {
+  return call<VerifyAnswer>("/api/auth/verify", {
+    method: "POST",
+    body: JSON.stringify({ token, confirm }),
+  });
 }
 
 /**

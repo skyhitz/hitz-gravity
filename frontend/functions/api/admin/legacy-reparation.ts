@@ -4,32 +4,30 @@
 //   body: { email, amount, xlmAmount? }
 //
 // Two writes per call:
-//   1. Magic-link token → MAGIC_LINKS[<token>] (30-day TTL)
-//   2. Pending reparation record → MAGIC_LINKS["reparation:<email>"]
+//   1. Pending reparation record → MAGIC_LINKS["reparation:<email>"]
 //      with the `amount` (HITZ) and optional `xlmAmount` (native XLM) to
-//      be transferred when the user actually claims.
+//      be transferred when the user actually claims. A claim that was paid
+//      already is left alone and answered with 409, so running the campaign
+//      again pays nobody twice (_lib/claim-ledger.ts).
+//   2. A sign-in token for the link (30-day TTL, _lib/magic-token.ts).
 //
 // The v6 reparation campaign splits legacy value across HITZ + XLM, so
 // rows can carry a non-zero `xlmAmount`. Pre-v6 callers omit it and the
 // redeem flow falls back to a single HITZ transfer.
 //
 // Then send the campaign email. If email send fails we roll back the
-// magic-link token but leave the reparation record — that way a future
-// retry of the same email reuses the existing pending record (and can
-// even be resent with the same or a different amount).
+// sign-in token but leave the reparation record: it says what is owed, and
+// the same email can be sent again, with the same or a different amount.
 //
 // The actual HITZ transfer happens lazily inside /api/auth/verify, NOT
 // here. Users who never click the email cost us nothing.
 
-import {
-  isValidEmail,
-  renderLegacyReparationEmail,
-  sendMail,
-} from "../../_lib/email";
+import { isValidEmail } from "../../../app/lib/emailAddress";
+import { renderLegacyReparationEmail, sendMail } from "../../_lib/email";
 import { badRequest, json, readJson, serverError } from "../../_lib/http";
 import { normalizeEmail } from "../../_lib/derive";
 import { secretsEqual } from "../../_lib/guard";
-import { newMagicToken } from "../../_lib/magic-token";
+import { dropToken, issueToken } from "../../_lib/magic-token";
 import { putPendingReparation } from "../../_lib/reparation";
 import type { Env } from "../../_lib/types";
 
@@ -98,15 +96,12 @@ export async function POST(request: Request, env: Env): Promise<Response> {
     xlmAmount = normalized;
   }
 
-  const token = newMagicToken();
-  await env.MAGIC_LINKS.put(
-    token,
-    JSON.stringify({ email, createdAt: Date.now() }),
-    { expirationTtl: LEGACY_CLAIM_TOKEN_TTL_SECONDS }
-  );
   // Pending reparation record. Outlives the token (1 year) so a failed
   // first-click redemption can be retried on the user's next login.
-  await putPendingReparation(env, email, amount, xlmAmount);
+  if (!(await putPendingReparation(env, email, amount, xlmAmount))) {
+    return json({ error: "this claim was paid already", code: "already_paid" }, { status: 409 });
+  }
+  const token = await issueToken(env.MAGIC_LINKS, { email }, LEGACY_CLAIM_TOKEN_TTL_SECONDS);
 
   const claimLink = `${env.APP_URL}/auth/verify/?token=${token}`;
   try {
@@ -119,12 +114,10 @@ export async function POST(request: Request, env: Env): Promise<Response> {
     });
     return json({ ok: true, email, amount, xlmAmount });
   } catch (err) {
-    // Roll back the magic-link token (it was tied to this email send).
+    // Roll back the sign-in token (it was tied to this email send).
     // Leave the reparation record alone — the operator can retry the
     // send later and the same pending record will still be valid.
-    await env.MAGIC_LINKS.delete(token);
-    return serverError(
-      `failed to send email: ${err instanceof Error ? err.message : String(err)}`
-    );
+    await dropToken(env.MAGIC_LINKS, token);
+    return serverError("legacy-reparation", err, "The email could not be sent. The claim is queued; send it again later.");
   }
 }

@@ -10,12 +10,13 @@
 //
 // Around the table, for every API request alike (_lib/guard.ts): the edge rate
 // limiters, a cap on the request body, security headers on the answer, and a
-// plain 500 for anything a handler didn't catch.
+// plain 500 for anything a handler didn't catch. The gateway's own routes act
+// for whoever is signed in, so they also refuse what another site's page sends.
 
 import { POST as authLogin } from "./api/auth/login";
 import { POST as authLogout } from "./api/auth/logout";
 import { GET as authMe, GET_SESSION as authSession } from "./api/auth/me";
-import { GET as authVerify } from "./api/auth/verify";
+import { POST as authVerify } from "./api/auth/verify";
 import { POST as adminLegacyReparation } from "./api/admin/legacy-reparation";
 import { GET as gatewayBalances } from "./api/gateway/balances";
 import { POST as gatewayExecute } from "./api/gateway/execute";
@@ -31,7 +32,7 @@ import * as terminal from "./api/terminal";
 import { runIngest } from "./_lib/ingest";
 import { runArbBot } from "./_lib/arb-worker";
 import { runAdminJob, watchSponsor } from "./_lib/sponsor-ops";
-import { declaresOversizeBody, secured, withinEdgeLimits } from "./_lib/guard";
+import { crossSite, declaresOversizeBody, secured, withinEdgeLimits } from "./_lib/guard";
 import { clientIp } from "./_lib/http";
 import { servePage } from "./_lib/markdown";
 
@@ -51,7 +52,7 @@ const ROUTES: Record<string, Handler> = {
   "POST /api/auth/logout": authLogout,
   "GET /api/auth/me": authMe,
   "GET /api/auth/session": authSession,
-  "GET /api/auth/verify": authVerify,
+  "POST /api/auth/verify": authVerify,
   "POST /api/admin/legacy-reparation": adminLegacyReparation,
   "GET /api/gateway/balances": gatewayBalances,
   "POST /api/gateway/execute": gatewayExecute,
@@ -145,6 +146,9 @@ export default {
     }
     if (declaresOversizeBody(request)) {
       return secured(refuse(413, "The request body is too large.", "body_too_large", url.pathname));
+    }
+    if (request.method !== "GET" && !isPublicApi(url.pathname) && crossSite(request)) {
+      return secured(refuse(403, "This request came from another site.", "cross_site", url.pathname));
     }
 
     try {

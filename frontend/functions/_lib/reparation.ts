@@ -3,54 +3,57 @@
 // Flow:
 //   1. The admin script (scripts/send-legacy-reparation.mjs) POSTs
 //      { email, amount, xlmAmount? } to /api/admin/legacy-reparation. The
-//      endpoint writes a magic-link token AND a reparation record:
+//      endpoint queues the claim and mails its owner a sign-in link:
 //
-//        MAGIC_LINKS[<token>]            = { email, createdAt }
 //        MAGIC_LINKS["reparation:<email>"] = { amount, xlmAmount?,
 //                                              status: "pending" }
 //
-//   2. User clicks the email → /api/auth/verify consumes the token,
-//      establishes a session, then calls `redeemPendingReparation`. If a
-//      pending record exists for this email:
-//        a. Create the derived account if it doesn't exist: fully
+//   2. The user opens the link, or signs in at any later time.
+//      /api/auth/verify then calls `redeemPendingReparation`. If a claim is
+//      queued for this email:
+//        a. Unless its mail provider is one of those where a claim pays
+//           itself (claim-providers.ts), it waits until the operator has
+//           checked and released it. The operator gets an email about it.
+//        b. Create the derived account if it doesn't exist: fully
 //           sponsored, zero balance (idempotent).
-//        b. transfer(sponsor → derived, amount) on the HITZ contract.
-//        c. If `xlmAmount` is set, classic Payment(sponsor → derived,
+//        c. transfer(sponsor → derived, amount) on the HITZ contract.
+//        d. If `xlmAmount` is set, classic Payment(sponsor → derived,
 //           xlmAmount). Soroban + classic ops can't share a tx, so this
 //           is a separate submission.
-//        d. Mark the record `redeemed` with both tx hashes.
-//        e. Fire-and-forget: notify SUPPORT_EMAIL and check sponsor balance.
+//        e. Mark the record `redeemed` with both tx hashes.
+//        f. In the background: tell SUPPORT_EMAIL and check the sponsor's
+//           balance.
 //
-//   3. If any leg fails the record is marked `failed` with whatever
-//      progress was made (txHash / xlmTxHash). A future login retries
-//      ONLY the unfinished legs — the per-leg hashes act as completion
-//      markers, so retries never double-pay HITZ or XLM.
+//   3. If a leg fails, the next sign-in tries again.
+//
+// Each leg is paid once. That is the claim ledger's job (claim-ledger.ts, in
+// D1), not this record's: KV can't say "only the first one", its reads can be
+// a minute old, and the record may be gone. The record says what is owed.
 //
 // Notification debouncing:
 //   Low-balance alerts use `alert:low_balance` in MAGIC_LINKS with 24h
 //   TTL — fires at most once per day until the operator tops up.
-//
-// Idempotency:
-//   `markRedeemed` only succeeds when the current status is `pending`.
-//   Concurrent calls (rare — same user clicking twice fast) end up
-//   serialized at KV; the loser sees `redeemed` and bails before
-//   attempting a second transfer.
 
+import { hasPayout, isReleased, payOnce, PayoutPending } from "./claim-ledger.ts";
+import { paysItself } from "./claim-providers.ts";
 import {
+  alertOnce,
   renderClaimNotifyEmail,
   renderLowBalanceAlertEmail,
   sendMail,
 } from "./email";
+import { forLog } from "./guard.ts";
 import {
   ensureAccount,
   getSponsorAddress,
   getSponsorFunds,
+  paymentOutcome,
   sendXlmFromSponsor,
   transferHitzFromSponsor,
 } from "./stellar";
 import { fromStroops } from "./reserves.ts";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { deriveKeypair, getServerKeys } from "./derive";
+import { deriveAddress, deriveKeypair, getServerKeys } from "./derive";
 import type { Env } from "./types";
 
 export type ReparationStatus = "pending" | "redeemed" | "failed";
@@ -66,10 +69,7 @@ export interface ReparationRecord {
    */
   xlmAmount?: string;
   status: ReparationStatus;
-  /**
-   * HITZ SAC transfer hash. Persisted as soon as the HITZ leg lands so a
-   * later XLM-leg failure can't trigger a double-pay on retry.
-   */
+  /** HITZ SAC transfer hash. */
   txHash?: string;
   /** XLM Payment hash, when xlmAmount is set and the leg succeeded. */
   xlmTxHash?: string;
@@ -94,10 +94,11 @@ const LOW_BALANCE_TTL_SECONDS = 24 * 60 * 60;
 const REPARATION_TTL_SECONDS = 365 * 24 * 60 * 60;
 
 /**
- * Write (or overwrite) a pending reparation record for `email`. Called
- * by the admin endpoint as part of the campaign send. Overwrites are
- * fine because the admin script is the single writer; if it sends the
- * same email twice with different amounts, the second pair wins.
+ * Queue a claim for `email`: the admin endpoint, as part of the campaign.
+ * False, and nothing written, when the claim was paid already, in whole or in
+ * part: its record stays as it is and the next sign-in pays what is missing.
+ * An unpaid claim is replaced, so if the campaign sends the same email twice
+ * with different amounts, the second pair wins.
  *
  * `xlmAmount` is optional — pre-v6 campaigns omit it. When set, the redeem
  * flow performs a separate native Payment after the HITZ SAC transfer.
@@ -107,16 +108,18 @@ export async function putPendingReparation(
   email: string,
   amount: string,
   xlmAmount?: string
-): Promise<void> {
+): Promise<boolean> {
+  const existing = await readReparation(env, email);
+  if (existing?.status === "redeemed" || existing?.txHash || existing?.xlmTxHash) return false;
+  if (await hasPayout(env.DB, await deriveAddress(email, env.MASTER_SECRET))) return false;
   const record: ReparationRecord = {
     amount,
     status: "pending",
     createdAt: Date.now(),
   };
   if (xlmAmount) record.xlmAmount = xlmAmount;
-  await env.MAGIC_LINKS.put(reparationKey(email), JSON.stringify(record), {
-    expirationTtl: REPARATION_TTL_SECONDS,
-  });
+  await writeReparation(env, email, record);
+  return true;
 }
 
 async function readReparation(
@@ -142,141 +145,96 @@ async function writeReparation(
   });
 }
 
-/**
- * Result returned to /api/auth/verify so the page can show a success
- * banner ("you just claimed N HITZ + M XLM") on first redemption.
- */
-export interface RedeemResult {
+/** What became of a claim at sign-in, for /api/auth/verify and its page. Amounts are display units. */
+export interface ClaimResult {
+  /**
+   * "paid": the HITZ (and the XLM, if there is any) is in the account.
+   * "held": it waits until the operator has checked it.
+   * "later": it couldn't be paid this time; the next sign-in tries again.
+   */
+  status: "paid" | "held" | "later";
   amount: string;
-  txHash: string;
-  /** Set only when the campaign included an XLM leg AND it landed. */
+  /** Set only when the campaign included an XLM leg. */
   xlmAmount?: string;
+  /** Set once paid. */
+  txHash?: string;
   xlmTxHash?: string;
 }
 
 /**
- * Attempt to redeem a pending reparation for `email`. Safe to call on
- * every login — no-ops cleanly when there's nothing pending or the
- * record is already redeemed.
+ * Pay the claim queued for `email`, whose owner has just signed in. Safe to
+ * call on every sign-in: null when there is nothing left to pay.
  *
- * On the happy path:
- *   1. Bootstrap the derived account (idempotent).
- *   2. Move HITZ from sponsor → derived address via SAC transfer.
- *   3. Mark redeemed.
- *   4. Schedule operator-notify + low-balance check via ctx.waitUntil
- *      so the user response isn't blocked on email delivery.
- *
- * On failure the record is marked `failed` with an error message and
- * the function returns null. The user can retry by logging in again
- * (we'll find the failed record and re-attempt).
+ * Never throws for a payment that failed: the sign-in itself succeeded. The
+ * record is marked `failed` with the reason, for the operator, and the next
+ * sign-in tries again.
  */
 export async function redeemPendingReparation(
   env: Env,
   ctx: ExecutionContext,
   email: string,
-  derivedPublicKey: string
-): Promise<RedeemResult | null> {
+  address: string
+): Promise<ClaimResult | null> {
   const record = await readReparation(env, email);
-  if (!record) return null;
-  if (record.status === "redeemed") return null;
+  if (!record || record.status === "redeemed") return null;
+  const owed = { amount: record.amount, ...(record.xlmAmount && { xlmAmount: record.xlmAmount }) };
 
-  // Track per-leg progress across retries. If a previous attempt landed
-  // the HITZ leg but failed on XLM, `txHash` is already set in the record
-  // and we skip re-paying HITZ on retry (same logic for `xlmTxHash`).
-  let hitzTxHash = record.txHash;
-  let xlmTxHash = record.xlmTxHash;
+  if (!paysItself(email) && !(await isReleased(env.DB, address))) {
+    ctx.waitUntil(tellHeld(env, email, address, owed));
+    return { status: "held", ...owed };
+  }
 
-  // Both `pending` and `failed` are eligible for a (re)try.
   try {
     const server = new StellarSdk.rpc.Server(env.RPC_URL);
     const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
     const userKp = await deriveKeypair(email, env.MASTER_SECRET);
 
-    // (1) The account, if it doesn't exist yet: sponsored, zero balance.
+    // The account, if it doesn't exist yet: sponsored, zero balance.
     // Not counted against the daily limit on new accounts: the operator
     // queued this email. The XLM leg below needs the account to exist.
     await ensureAccount(env, server, sponsor, userKp, email, { reason: "reparation", capped: false });
 
-    // (2) HITZ SAC transfer. Persist the hash *before* attempting the
-    // XLM leg so a partial failure can never re-pay HITZ on retry.
-    if (!hitzTxHash) {
-      hitzTxHash = await transferHitzFromSponsor(
-        env,
-        derivedPublicKey,
-        record.amount
-      );
-      await writeReparation(env, email, {
-        ...record,
-        txHash: hitzTxHash,
-        updatedAt: Date.now(),
-      });
-    }
+    // One leg after the other, so a failure is unambiguous. A hash in the
+    // record is a leg that was paid before the ledger existed.
+    const outcome = (payment: Parameters<typeof paymentOutcome>[1]) => paymentOutcome(env, payment);
+    const txHash =
+      record.txHash ??
+      (await payOnce(env.DB, { address, leg: "hitz", amount: record.amount }, { outcome, send: (signed) => transferHitzFromSponsor(env, address, record.amount, signed) }));
+    const xlm = record.xlmAmount;
+    const xlmTxHash = xlm
+      ? (record.xlmTxHash ?? (await payOnce(env.DB, { address, leg: "xlm", amount: xlm }, { outcome, send: (signed) => sendXlmFromSponsor(env, address, xlm, signed) })))
+      : undefined;
 
-    // (3) Optional XLM leg. Sequential rather than concurrent so the
-    // failure modes are unambiguous: HITZ first (already done), then
-    // XLM. Skipped on retry if the previous attempt already landed.
-    if (record.xlmAmount && !xlmTxHash) {
-      xlmTxHash = await sendXlmFromSponsor(
-        env,
-        derivedPublicKey,
-        record.xlmAmount
-      );
-    }
+    await writeReparation(env, email, { ...record, status: "redeemed", txHash, xlmTxHash, error: undefined, updatedAt: Date.now() });
 
-    // (4) Mark redeemed.
-    const updated: ReparationRecord = {
-      ...record,
-      status: "redeemed",
-      txHash: hitzTxHash,
-      xlmTxHash,
-      updatedAt: Date.now(),
-    };
-    await writeReparation(env, email, updated);
-
-    // (5) Background notifications. Don't block the user response on
-    // SMTP latency — waitUntil keeps the worker alive after we've
-    // already returned.
-    ctx.waitUntil(
-      notifyClaimSuccess(env, {
-        email,
-        publicKey: derivedPublicKey,
-        amount: record.amount,
-        txHash: hitzTxHash,
-        xlmAmount: record.xlmAmount,
-        xlmTxHash,
-      })
-    );
+    // In the background: the user doesn't wait for the operator's email.
+    ctx.waitUntil(notifyClaimSuccess(env, { email, publicKey: address, ...owed, txHash, xlmTxHash }));
     ctx.waitUntil(maybeAlertLowBalance(env));
 
-    return {
-      amount: record.amount,
-      txHash: hitzTxHash,
-      xlmAmount: record.xlmAmount,
-      xlmTxHash,
-    };
+    return { status: "paid", ...owed, txHash, xlmTxHash };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const failed: ReparationRecord = {
-      ...record,
-      status: "failed",
-      // Persist whatever progress was made — txHash if HITZ landed,
-      // xlmTxHash if both landed but the final write failed (rare).
-      txHash: hitzTxHash,
-      xlmTxHash,
-      error: msg,
-      updatedAt: Date.now(),
-    };
-    await writeReparation(env, email, failed).catch(() => {
-      // Best-effort — if KV is also down we can't do much. The record
-      // stays in whatever state it was.
-    });
-    // Don't throw: the magic-link login itself succeeded. The user gets
-    // a session and can retry on next login.
-    console.error(
-      `[reparation] redemption failed for ${email}: ${msg}`
-    );
-    return null;
+    // Another request is paying this claim, or a payment is still on its way: the record is that one's to write.
+    if (!(err instanceof PayoutPending)) {
+      const error = forLog(err);
+      console.error(`[reparation] a claim for ${address} was not paid: ${error}`);
+      await writeReparation(env, email, { ...record, status: "failed", error, updatedAt: Date.now() }).catch(() => {});
+    }
+    return { status: "later", ...owed };
   }
+}
+
+/** Tell the operator that a claim waits for them, and how to release it. */
+async function tellHeld(env: Env, email: string, address: string, owed: { amount: string; xlmAmount?: string }): Promise<void> {
+  const sum = `${owed.amount} HITZ${owed.xlmAmount ? ` + ${owed.xlmAmount} XLM` : ""}`;
+  await alertOnce(
+    env,
+    `held-claim:${address}`,
+    `[HITZ] A claim waits for your check: ${sum}`,
+    `${email} signed in to collect a legacy claim of ${sum}. It wasn't paid: claims pay themselves only at mail providers where a mailbox surely belongs to one person, and this domain isn't one of them.\n\n` +
+      `Before you release it, make sure the mailbox is private and still its first owner's: not a public or disposable inbox, not the misspelling of a provider's name, not a company domain that lapsed and was registered again.\n\n` +
+      `To release it, run this in frontend/. It is then paid the next time they sign in:\n\n` +
+      `npx wrangler d1 execute hitz-data --remote --command "INSERT INTO claim_releases (address, note) VALUES ('${address}', 'how it was checked')"`
+  );
 }
 
 interface ClaimNotifyArgs {
@@ -306,7 +264,7 @@ async function notifyClaimSuccess(
     });
   } catch (err) {
     console.error(
-      `[reparation] support notify email failed: ${err instanceof Error ? err.message : String(err)}`
+      `[reparation] support notify email failed: ${forLog(err)}`
     );
   }
 }
@@ -366,7 +324,7 @@ export async function maybeAlertLowBalance(env: Env): Promise<void> {
     });
   } catch (err) {
     console.error(
-      `[reparation] low-balance alert email failed: ${err instanceof Error ? err.message : String(err)}`
+      `[reparation] low-balance alert email failed: ${forLog(err)}`
     );
     // If the email send blows up, drop the debounce key so the next
     // claim can try again (we'd rather over-notify than silently

@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { executeLimits, loginLimits, newAccountLimits, notifyCallerLimits, notifyTransferLimits, resolveLimits, sponsoredLimits } from "../functions/_lib/limits.ts";
+import { executeLimits, loginLimits, mailboxOf, newAccountLimits, notifyCallerLimits, notifyTransferLimits, resolveLimits, sponsoredLimits } from "../functions/_lib/limits.ts";
 import { hit } from "../functions/_lib/rate-limit.ts";
 import { testDb } from "./helpers/d1.mjs";
 
@@ -30,6 +30,19 @@ test("an address over its own limit can't run down someone else's email", async 
   for (let i = 0; i < 20; i++) assert.equal((await hit(db, loginLimits("203.0.113.7", victim), T0)).ok, false);
   assert.equal(count(db, `login:email:${victim}|600`), 0);
   assert.equal((await hit(db, loginLimits("198.51.100.1", victim), T0)).ok, true); // the victim, from their own address
+});
+
+test("the ways to write one mailbox's address count as one", () => {
+  for (const [address, mailbox] of [
+    ["bob@example.com", "bob@example.com"],
+    ["bob+news@example.com", "bob@example.com"],
+    ["b.ob@example.com", "b.ob@example.com"], // another mailbox, except at Gmail
+    ["b.o.b+a+b@gmail.com", "bob@gmail.com"],
+    ["bob@googlemail.com", "bob@gmail.com"],
+    ["+bob@example.com", "+bob@example.com"],
+  ]) {
+    assert.equal(mailboxOf(address), mailbox, address);
+  }
 });
 
 test("one email gets at most 3 sign-in emails in 10 minutes, whoever asks", async () => {

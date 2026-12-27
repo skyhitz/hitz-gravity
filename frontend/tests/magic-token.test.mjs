@@ -1,34 +1,16 @@
 // Sign-in tokens share their KV namespace with other records (pending
-// reparations, the arbitrage bot's state, alert markers). Redeeming a token
-// reads its key and deletes it, so only a token may get that far: any other
-// value must leave the namespace untouched.
+// reparations, the arbitrage bot's state, alert markers). What a caller sends
+// must never reach one of those, and what KV holds must not sign anybody in.
+// How a token is used over HTTP is in signin.test.mjs.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isMagicToken, newMagicToken, redeemMagicToken } from "../functions/_lib/magic-token.ts";
+import { dropToken, isMagicToken, issueToken, readToken, useToken } from "../functions/_lib/magic-token.ts";
+import { testDb } from "./helpers/d1.mjs";
 import { fakeKv } from "./helpers/kv.mjs";
 
-/** A namespace holding one token and the other kinds of record the Worker keeps there. */
-async function namespace() {
-  const kv = fakeKv();
-  const token = newMagicToken();
-  await kv.put(token, JSON.stringify({ email: "alice@example.com", createdAt: 1_700_000_000_000 }));
-  await kv.put("reparation:bob@example.com", JSON.stringify({ amount: "125", status: "pending", createdAt: 1 }));
-  await kv.put("arb:paused", "3 runs in a row failed (since 2026-11-01T00:00:00.000Z)");
-  await kv.put("arb:last", JSON.stringify({ action: "none", email: "not-a-login@example.com" }));
-  await kv.put("alert:low_balance", "1700000000000");
-  await kv.put(`notified:${"ab".repeat(32)}`, "cd".repeat(32));
-  await kv.put("term-nonce:abc", "1");
-  return { kv, token };
-}
-
-test("a new token is 64 lowercase hex characters, different every time", () => {
-  const a = newMagicToken();
-  const b = newMagicToken();
-  assert.match(a, /^[0-9a-f]{64}$/);
-  assert.notEqual(a, b);
-  assert.ok(isMagicToken(a));
-});
+const NOW = 1_700_000_000_000;
+const TEN_MINUTES = 600;
 
 test("nothing but a token passes as one", () => {
   for (const value of [
@@ -36,6 +18,7 @@ test("nothing but a token passes as one", () => {
     "reparation:bob@example.com",
     "arb:paused",
     "alert:low_balance",
+    `signin:${"ab".repeat(32)}`,
     `notified:${"ab".repeat(32)}`,
     "AB".repeat(32),
     "ab".repeat(31),
@@ -52,40 +35,58 @@ test("nothing but a token passes as one", () => {
   }
 });
 
-test("a token is redeemed once", async () => {
-  const { kv, token } = await namespace();
-  assert.deepEqual(await redeemMagicToken(kv, token), { email: "alice@example.com", createdAt: 1_700_000_000_000 });
-  assert.equal(await kv.get(token), null);
-  assert.equal(await redeemMagicToken(kv, token), null);
+test("a token stands for its email until it is used", async () => {
+  const [kv, db] = [fakeKv(), testDb()];
+  const token = await issueToken(kv, { email: "alice@example.com", browser: "digest" }, TEN_MINUTES, NOW);
+  assert.match(token, /^[0-9a-f]{64}$/);
+  const record = await readToken(kv, token, NOW);
+  assert.deepEqual(record, { email: "alice@example.com", createdAt: NOW, expiresAt: NOW + TEN_MINUTES * 1000, browser: "digest" });
+  assert.deepEqual(await readToken(kv, token, NOW), record, "reading it doesn't use it up");
+  assert.equal(await useToken(kv, db, token, record), true);
+  assert.equal(await readToken(kv, token, NOW), null);
 });
 
-test("an unknown token redeems nothing", async () => {
-  const { kv } = await namespace();
-  const before = kv.keys();
-  assert.equal(await redeemMagicToken(kv, newMagicToken()), null);
-  assert.deepEqual(kv.keys(), before);
+test("a token is used once, even while KV still answers with its record", async () => {
+  const [kv, db] = [fakeKv(), testDb()];
+  const token = await issueToken(kv, { email: "alice@example.com" }, TEN_MINUTES, NOW);
+  const record = await readToken(kv, token, NOW);
+  // KV's reads can be a minute behind its deletes, so these five all hold the record.
+  const wins = await Promise.all(Array.from({ length: 5 }, () => useToken(kv, db, token, record)));
+  assert.deepEqual(wins.filter(Boolean), [true]);
+});
+
+test("a token that expired is dead, whether or not KV has dropped it", async () => {
+  const kv = fakeKv();
+  const token = await issueToken(kv, { email: "alice@example.com" }, TEN_MINUTES, NOW);
+  assert.ok(await readToken(kv, token, NOW + 599_000));
+  assert.equal(await readToken(kv, token, NOW + 600_000), null);
+  assert.equal(kv.keys().length, 1);
+});
+
+test("what KV holds signs nobody in", async () => {
+  const kv = fakeKv();
+  const token = await issueToken(kv, { email: "alice@example.com" }, TEN_MINUTES, NOW);
+  const [key] = kv.keys();
+  assert.ok(!`${key} ${await kv.get(key)}`.includes(token));
+  for (const found of [key, key.slice("signin:".length)]) assert.equal(await readToken(kv, found, NOW), null, found);
 });
 
 test("other records in the namespace can't be read or removed by naming their key", async () => {
-  const { kv } = await namespace();
+  const kv = fakeKv();
+  await kv.put("reparation:bob@example.com", JSON.stringify({ amount: "125", status: "pending", createdAt: 1 }));
+  await kv.put("arb:last", JSON.stringify({ action: "none", email: "not-a-login@example.com", expiresAt: NOW * 2 }));
+  await kv.put("ab".repeat(32), JSON.stringify({ email: "alice@example.com", createdAt: NOW, expiresAt: NOW * 2 }));
   const before = kv.keys();
-  for (const key of before.filter((k) => !isMagicToken(k))) {
-    assert.equal(await redeemMagicToken(kv, key), null, key);
+  for (const key of before) {
+    assert.equal(await readToken(kv, key, NOW), null, key);
+    await dropToken(kv, key);
   }
   assert.deepEqual(kv.keys(), before);
-  assert.equal(await kv.get("arb:paused"), "3 runs in a row failed (since 2026-11-01T00:00:00.000Z)");
-  assert.ok(await kv.get("reparation:bob@example.com"));
 });
 
-test("a record under a token's key that isn't a sign-in record signs nobody in", async () => {
+test("a token whose email wasn't sent is withdrawn", async () => {
   const kv = fakeKv();
-  const notJson = newMagicToken();
-  const noEmail = newMagicToken();
-  const emptyEmail = newMagicToken();
-  await kv.put(notJson, "1");
-  await kv.put(noEmail, JSON.stringify({ amount: "5" }));
-  await kv.put(emptyEmail, JSON.stringify({ email: "" }));
-  assert.equal(await redeemMagicToken(kv, notJson), null);
-  assert.equal(await redeemMagicToken(kv, noEmail), null);
-  assert.equal(await redeemMagicToken(kv, emptyEmail), null);
+  const token = await issueToken(kv, { email: "alice@example.com" }, TEN_MINUTES, NOW);
+  await dropToken(kv, token);
+  assert.deepEqual(kv.keys(), []);
 });
