@@ -1,100 +1,123 @@
-// The Stellar DeFi card's totals line (app/components/terminal/defiSeries.ts): a protocol joining the map
-// must not read as growth, so the line counts only days on which every protocol in today's table was measured.
+// The Stellar DeFi card (app/components/terminal/defiSeries.ts): what the protocols hold and have lent out, by day, as
+// bands on each other. A protocol joining the map must not read as growth, nor one that could not be read as a fall.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comparableTotals, heldView, joinedLate, joinedText } from "../app/components/terminal/defiSeries.ts";
+import { DEFI_RANGES, defiDefault, defiView } from "../app/components/terminal/defiSeries.ts";
+import { denseDays } from "../app/components/terminal/timePanes.ts";
 
-const row = (day, protocol, held_usd) => ({ day, protocol, held_usd });
-const at = (day) => Date.parse(`${day}T00:00:00Z`) / 1000;
+const NAMES = {
+  "blend-pools": ["Blend Pools", "lender"],
+  "blend-pools-v2": ["Blend Pools V2", "lender"],
+  "templar-lending": ["Templar Lending", "lender"],
+  "xoxno-lending": ["XOXNO Lending", "lender"],
+  "aquarius-stellar": ["Aquarius", "dex"],
+  "curve-stellar": ["Curve", "dex"],
+  "defindex": ["DeFindex", "vault"],
+};
+const row = (day, protocol, held_usd, borrowed_usd = null) => ({ day, protocol, name: NAMES[protocol][0], category: NAMES[protocol][1], held_usd, borrowed_usd });
+const run = (from, to, protocol, held, lent) => denseDays(from, to).map((d) => row(d, protocol, held, lent));
+const bands = (pane) => Object.fromEntries(pane.series.map((s) => [s.name, s.values]));
 
-test("the totals line starts on the first day every listed protocol was measured", () => {
-  const rows = [
-    row("2026-11-28", "blend-pools-v2", 93_500_000),
-    row("2026-11-29", "blend-pools-v2", 92_700_000),
-    row("2026-11-29", "aquarius-stellar", 20_000_000),
-    row("2026-11-29", "aquarius-stellar", 11_900_000), // a second asset of the same protocol
-    row("2026-11-30", "blend-pools-v2", 92_000_000),
-    row("2026-11-30", "aquarius-stellar", 32_000_000),
-  ];
-  const out = comparableTotals(rows);
-  assert.deepEqual(out.points, [
-    [at("2026-11-29"), 124_600_000],
-    [at("2026-11-30"), 124_000_000],
-  ]);
-  assert.equal(out.from, "2026-11-29");
-});
-
-test("a day a listed protocol was not measured is left out, not drawn as a dip", () => {
-  const rows = [
-    row("2026-11-28", "blend-pools-v2", 90),
-    row("2026-11-28", "aquarius-stellar", 10),
-    row("2026-11-29", "blend-pools-v2", 91), // Aquarius could not be read this day
-    row("2026-11-30", "blend-pools-v2", 92),
-    row("2026-11-30", "aquarius-stellar", 12),
-  ];
-  const out = comparableTotals(rows);
-  assert.deepEqual(out.points.map(([, v]) => v), [100, 104]);
-  assert.equal(out.from, null); // nothing joined later: no note needed
-});
-
-test("unpriced rows count as no dollars, and no rows give an empty line", () => {
-  assert.deepEqual(comparableTotals([row("2026-11-30", "stellar-amm", null)]).points, [[at("2026-11-30"), 0]]);
-  assert.deepEqual(comparableTotals([]), { points: [], from: null, short: null });
-});
-
-test("days on which a listed protocol was short of a pool are left out, and named", () => {
-  const rows = [
-    row("2026-12-09", "blend-pools-v2", 100),
-    row("2026-12-10", "blend-pools-v2", 40), // its largest borrower moved to a pool not read yet
-    row("2026-12-22", "blend-pools-v2", 10),
-    row("2026-12-23", "blend-pools-v2", 95),
-  ];
-  const out = comparableTotals(rows, [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-22" }]);
-  assert.deepEqual(out.points, [[at("2026-12-09"), 100], [at("2026-12-23"), 95]]);
-  assert.deepEqual([out.from, out.short], [null, { from: "2026-12-10", to: "2026-12-22" }]);
-  // The same days matter only to the protocol they concern, and an older worker names none.
-  assert.equal(comparableTotals([row("2026-12-10", "aquarius-stellar", 5)], [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-22" }]).short, null);
-  assert.deepEqual(comparableTotals(rows).points.length, 4);
-  assert.equal(comparableTotals(rows, undefined).short, null);
-});
-
-test("the chart breaks where days are left out, and never draws a line across them", () => {
-  const view = heldView([[at("2026-12-08"), 99], [at("2026-12-09"), 100], [at("2026-12-12"), 95]]);
-  assert.deepEqual(view.days, ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]);
-  assert.deepEqual(view.panes.map((p) => [p.unit, p.series.map((s) => [s.name, s.values])]), [["usd", [["Held", [99, 100, null, null, 95]]]]]);
-  assert.deepEqual(heldView([]), { days: [], panes: [] });
-});
-
-// ─── Protocols that joined the map lately ────────────────────────────────────
-
-const days = (from, n) => Array.from({ length: n }, (_, i) => new Date(Date.parse(`${from}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10));
-const map = [
-  ...days("2026-11-28", 26).map((d) => row(d, "blend-pools-v2", 90)),
-  ...days("2026-11-29", 25).map((d) => row(d, "aquarius-stellar", 30)), // a day later: the line starts there, as before
-  ...days("2026-12-22", 2).map((d) => ({ ...row(d, "templar-lending", 10), name: "Templar Lending" })),
-  ...days("2026-12-23", 1).map((d) => ({ ...row(d, "xoxno-lending", 1), name: "XOXNO Lending" })),
+/** Blend from its first day, two DEXs from Nov 29, two lenders from Dec 23. */
+const MAP = [
+  ...run("2026-11-01", "2026-12-26", "blend-pools", 1, 0),
+  ...run("2026-11-10", "2026-12-26", "blend-pools-v2", 90, 20),
+  ...run("2026-11-29", "2026-12-26", "aquarius-stellar", 30),
+  ...run("2026-11-29", "2026-12-26", "curve-stellar", 2),
+  ...run("2026-12-23", "2026-12-26", "templar-lending", 10, 9),
+  ...run("2026-12-23", "2026-12-26", "xoxno-lending", 1, 1),
 ];
 
-test("a protocol that joined over a week in stays out of the line, which goes on without it", () => {
-  const late = joinedLate(map);
-  assert.deepEqual(late, [{ protocol: "templar-lending", name: "Templar Lending", from: "2026-12-22", held: 10 }, { protocol: "xoxno-lending", name: "XOXNO Lending", from: "2026-12-23", held: 1 }]);
-  const line = comparableTotals(map.filter((r) => !late.some((l) => l.protocol === r.protocol)));
-  assert.equal(line.points.length, 25);
-  assert.deepEqual(new Set(line.points.map(([, v]) => v)), new Set([120]));
+test("the lenders and the DEXs are bands, each from the first day it was measured", () => {
+  const v = defiView(MAP, null);
+  assert.deepEqual([v.days[0], v.days.at(-1), v.days.length], ["2026-11-01", "2026-12-26", 56]);
+  const [held, lent] = v.panes;
+  assert.deepEqual([held.stack, lent.stack], ["Held", "Lent out"]);
+  assert.deepEqual(held.series.map((s) => s.name), ["Blend", "Other lenders", "DEXs"]);
+  assert.deepEqual(lent.series.map((s) => s.name), ["Blend", "Other lenders"]); // a DEX lends nothing out
+  const at = (day) => v.days.indexOf(day);
+  const read = (pane, day) => pane.series.map((s) => s.values[at(day)]);
+  assert.deepEqual(read(held, "2026-11-01"), [1, null, null]);
+  assert.deepEqual(read(held, "2026-11-28"), [91, null, null]);
+  assert.deepEqual(read(held, "2026-11-29"), [91, null, 32]);
+  assert.deepEqual(read(held, "2026-12-26"), [91, 11, 32]);
+  assert.deepEqual([read(lent, "2026-12-22"), read(lent, "2026-12-23")], [[20, null], [20, 10]]);
+  // Joining is marked, but not where Blend's own second version opened: that is Blend's history.
+  assert.deepEqual(held.marks, [{ at: at("2026-11-29"), text: "+ DEXs" }, { at: at("2026-12-23"), text: "+ Other lenders" }]);
+  assert.deepEqual(lent.marks, [{ at: at("2026-12-23"), text: "+ Other lenders" }]);
 });
 
-test("it joins the line once the window starts within a week of its first day", () => {
-  assert.deepEqual(joinedLate(map.filter((r) => r.day >= "2026-12-15")), [{ protocol: "xoxno-lending", name: "XOXNO Lending", from: "2026-12-23", held: 1 }]);
-  assert.deepEqual(joinedLate(map.filter((r) => r.day >= "2026-12-16")), []);
-  assert.deepEqual(joinedLate([]), []);
+test("a tab shows its last days, and marks only who joined inside them", () => {
+  assert.deepEqual(DEFI_RANGES.map((r) => r.key), ["30D", "90D", "1Y", "All"]);
+  const month = defiView(MAP, 30);
+  assert.deepEqual([month.days[0], month.days.length], ["2026-11-27", 30]);
+  assert.deepEqual(month.panes[0].marks.map((m) => [m.at, m.text]), [[2, "+ DEXs"], [26, "+ Other lenders"]]);
+  assert.equal(month.note, "First measured: DEXs on Nov 29, 2026; Other lenders on Dec 23, 2026. Blend alone before that.");
+  const week = defiView(MAP, 7);
+  assert.deepEqual(week.panes[0].marks.map((m) => [m.at, m.text]), [[3, "+ Other lenders"]]);
+  assert.equal(week.note, "First measured: Other lenders on Dec 23, 2026.");
+  const days = defiView(MAP, 3);
+  assert.deepEqual([days.panes[0].marks, days.note], [[], null]);
+  assert.equal(defiView(MAP, 365).days.length, 56); // no more than there is
 });
 
-test("what the line leaves out is named with its dollars", () => {
-  assert.equal(joinedText([]), null);
-  assert.equal(joinedText([{ protocol: "t", name: "Templar Lending", from: "2026-12-23", held: 10_519_740 }]), "The line leaves out Templar Lending ($10.5M), measured since Dec 23, 2026.");
-  assert.equal(
-    joinedText([{ protocol: "t", name: "Templar Lending", from: "2026-12-23", held: 10_519_740 }, { protocol: "p", name: "Templar Precept", from: "2026-12-23", held: 3_598_551 }, { protocol: "x", name: "XOXNO Lending", from: "2026-12-24", held: 125_774 }]),
-    "The line leaves out Templar Lending, Templar Precept and XOXNO Lending ($14.2M together), measured since Dec 23, 2026 or later.",
-  );
+test("one that joins a band later is marked by its own name", () => {
+  const v = defiView([...MAP.filter((r) => r.protocol !== "xoxno-lending"), row("2026-12-25", "xoxno-lending", 1, 1), row("2026-12-26", "xoxno-lending", 1, 1)], 5);
+  assert.deepEqual(v.panes[0].marks, [{ at: 1, text: "+ Other lenders" }, { at: 3, text: "+ XOXNO Lending" }]);
+  assert.equal(v.note, "First measured: Other lenders on Dec 23, 2026; XOXNO Lending on Dec 25, 2026.");
+});
+
+test("a day one of them could not be read is a gap in its band, not a fall", () => {
+  const without = (...days) => defiView(MAP.filter((r) => r.protocol !== "aquarius-stellar" || !days.includes(r.day)), 5);
+  const v = without("2026-12-24");
+  assert.deepEqual(bands(v.panes[0]), { Blend: [91, 91, 91, 91, 91], "Other lenders": [null, 11, 11, 11, 11], DEXs: [32, 32, null, 32, 32] });
+  assert.equal(v.day, "2026-12-26");
+  // Not read on the newest day: the table is of the last day everything was.
+  const late = without("2026-12-26");
+  assert.deepEqual([bands(late.panes[0]).DEXs, late.day], [[32, 32, 32, 32, null], "2026-12-25"]);
+  assert.equal(late.protocols.find((p) => p.name === "Aquarius").held, 30);
+  // Nor does a tab start on one: the band would look like it began a day later.
+  assert.deepEqual([without("2026-12-22").days[0], without("2026-12-22").panes[0].marks.length], ["2026-12-23", 0]);
+});
+
+test("one not read for a week is gone: the rest goes on without it, and its last day is marked", () => {
+  const v = defiView(MAP.filter((r) => r.protocol !== "aquarius-stellar" || r.day < "2026-12-20"), 9);
+  assert.deepEqual(bands(v.panes[0]).DEXs, [32, 32, 2, 2, 2, 2, 2, 2, 2]);
+  assert.deepEqual(v.panes.map((p) => p.marks), [[{ at: 1, text: "- Aquarius" }, { at: 5, text: "+ Other lenders" }], [{ at: 5, text: "+ Other lenders" }]]);
+  assert.equal(v.note, "First measured: Other lenders on Dec 23, 2026. Last measured: Aquarius on Dec 19, 2026.");
+  assert.equal(v.day, "2026-12-26");
+  assert.ok(!v.protocols.some((p) => p.name === "Aquarius"));
+  const none = defiView(MAP.filter((r) => r.category !== "dex" || r.day < "2026-12-20"), 9);
+  assert.deepEqual(bands(none.panes[0]).DEXs, [32, 32, 0, 0, 0, 0, 0, 0, 0]);
+});
+
+test("the table lists the newest day's protocols by band, the largest first", () => {
+  const { day, protocols } = defiView(MAP, 30);
+  assert.equal(day, "2026-12-26");
+  assert.deepEqual(protocols.map((p) => [p.name, p.held, p.lent]), [
+    ["Blend Pools V2", 90, 20],
+    ["Blend Pools", 1, 0],
+    ["Templar Lending", 10, 9],
+    ["XOXNO Lending", 1, 1],
+    ["Aquarius", 30, null],
+    ["Curve", 2, null],
+  ]);
+  const colorOf = (name) => protocols.find((p) => p.name === name).color;
+  const [blend, others, dexs] = defiView(MAP, 30).panes[0].series.map((s) => s.color);
+  assert.deepEqual([colorOf("Blend Pools"), colorOf("Templar Lending"), colorOf("Curve")], [blend, others, dexs]);
+});
+
+test("a protocol that is neither gets a band of its own, and one without a price holds no dollars", () => {
+  const v = defiView([...MAP, row("2026-12-25", "defindex", null), row("2026-12-26", "defindex", 4)], 3);
+  assert.deepEqual(bands(v.panes[0]).Others, [null, 0, 4]);
+  assert.deepEqual(defiView([], null), { days: [], panes: [], day: null, protocols: [], note: null });
+});
+
+test("a viewer starts on a year, or on the month their plan has", () => {
+  const as_of = "2026-12-27T04:00:00Z";
+  const month = MAP.filter((r) => r.day >= "2026-11-27");
+  assert.equal(defiDefault(month, { limited: ["history starts 2026-11-27 on the Free plan"], from: "2026-11-27", as_of }), "30D");
+  assert.equal(defiDefault(MAP, { from: "2015-01-01", as_of }), "1Y");
+  assert.equal(defiDefault(run("2025-12-27", "2026-12-26", "blend-pools-v2", 1, 1), { limited: ["history starts 2025-12-27 on the Trader plan"], from: "2025-12-27", as_of }), "1Y");
 });

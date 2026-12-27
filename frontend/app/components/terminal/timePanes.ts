@@ -24,6 +24,8 @@ export interface Pane {
   unit: "usd" | "rate";
   /** Days on which something joined the lines, as indexes, each with its words: a step there is not a change. */
   marks?: { at: number; text: string }[];
+  /** The series lie on each other as bands, the first at the bottom, and their sum has this name. */
+  stack?: string;
 }
 
 /** Every UTC day from `first` to `last`, both ISO days. */
@@ -46,6 +48,21 @@ export function runs(values: readonly (number | null)[], dashed: readonly boolea
     else out.push({ from: i - 1, to: i, dashed: mark });
   });
   return out;
+}
+
+type Values = readonly (number | null)[];
+/** Series on each other, the first at the bottom: the edges of each band, and the sum. A series that has not begun
+ *  adds nothing. A day it misses later has no edge above it and no sum: how much is missing is not known. */
+export function stackOf(series: readonly { values: Values }[]): { edges: { from: Values; to: Values }[]; total: Values } {
+  let total: Values = series.length ? series[0].values.map(() => 0) : [];
+  const edges = series.map(({ values }) => {
+    const from = total;
+    const first = values.findIndex((v) => v !== null);
+    const to = values.map((v, i) => (v === null || from[i] === null ? null : from[i] + v));
+    total = to.map((v, i) => (first < 0 || i < first ? from[i] : v));
+    return { from, to };
+  });
+  return { edges, total };
 }
 
 const HEADROOM = 0.08;

@@ -29,7 +29,7 @@ export const TERMINAL_ENDPOINTS: [route: string, what: string][] = [
   ["GET /data/sdf?from=2024-01-01", "SDF's supply to exchanges and its pace"],
   ["GET /data/alerts", "Deposits, withdrawals, SDF, liquidation bursts, spread spikes, on-chain liquidations and large on-chain moves"],
   ["GET /data/labels", "The labeled wallet book (Institutional)"],
-  ["GET /data/defi?from=2026-01-01", "The Stellar DeFi map: what each lender and DEX holds, and has lent out, by day"],
+  ["GET /data/defi?from=2026-01-01", "The Stellar DeFi map: what each lender and DEX holds, and has lent out, by day (Blend since May 2024, the DEXs since Nov 29, 2026, the other lenders since Dec 23, 2026)"],
   ["GET /data/onchain_leverage?from=2024-05-01", "On-chain leverage by day since May 2024: debt backed by XLM, XLM borrowed, and the largest wallet's part, with perpetual open interest, what USDC costs and funding beside it, and the totals now"],
   ["GET /data/lending?resolution=1h|1d", "Every pool of Blend, BLNT, Templar and XOXNO, asset by asset: supplied, borrowed, share used and rates, with the pool's name, status and borrowers; pool= for one"],
   ["GET /data/activity?min_usd=10000", "Large deposits, withdrawals, loans and repayments at every lender, net by wallet and day"],

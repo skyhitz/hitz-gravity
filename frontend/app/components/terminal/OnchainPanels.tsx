@@ -10,11 +10,11 @@
  *
  * House style: no em-dashes.
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { PlanId, PublicPlan, Result } from "../../lib/terminal";
-import { Body, Panel, usePoll } from "./Panels";
-import { comparableTotals, heldView, joinedLate, joinedText, type DefiAnswer } from "./defiSeries";
-import { day, pct, price, short, timeUtc, usd, xlm } from "./format";
+import { Body, Panel, PlanCut, usePoll } from "./Panels";
+import { DEFI_RANGES, defiDefault, defiView, type DefiAnswer, type DefiRangeKey } from "./defiSeries";
+import { day, dayYear, pct, price, short, timeUtc, usd, xlm } from "./format";
 import { ActivityPanel } from "./OnchainActivity";
 import { LendersPanel, READ_SPAN_MS } from "./OnchainLenders";
 import { OnchainLeveragePanel, OnchainSummary } from "./OnchainLeverage";
@@ -49,7 +49,8 @@ import {
   type Unmatched,
 } from "./onchainRows";
 import { Account, Amount, CELL, CELL_FIRST, HEAD, HEAD_FIRST, LabelNote, Labeled, Meter, Note, OnLedger, Stat } from "./onchainUi";
-import { opensWith, planOpens } from "./planReach";
+import { furtherPlan, opensWith, planOpens } from "./planReach";
+import { cutByPlan, SDF_ALL_FROM } from "./sdfRange";
 import { TimePanes } from "./TimePanes";
 
 const DAY_MS = 86_400_000;
@@ -315,49 +316,43 @@ export function OnchainLiquidationsPanel({ res, isBeside, className }: {
 /** Above any asset's worth, so each protocol comes as one row a day: this card shows protocols, not assets. */
 const ONE_ROW_EACH = 1_000_000_000_000;
 
-export function DefiPanel({ res }: { res: Result<DefiAnswer> | null }) {
+/**
+ * What the protocols hold and have lent out, on 30D, 90D, 1Y or All. The whole history comes in one answer and the tabs
+ * filter it here, like SDF's supply. A plan with less history gets what it has, and a line saying so on the tabs it
+ * cannot fill.
+ */
+export function DefiPanel({ res, plans }: { res: Result<DefiAnswer> | null; plans: PublicPlan[] | null }) {
+  const [picked, setPicked] = useState<DefiRangeKey | null>(null);
+  const range = picked ?? (res?.ok ? defiDefault(res.data.rows, res.meta) : null);
+  const days = DEFI_RANGES.find((r) => r.key === range)?.days ?? null;
+  const view = useMemo(() => (res?.ok ? defiView(res.data.rows, days) : null), [res, days]);
+  const tabs = view?.days.length ? (
+    <div className="mcard-seg" role="group" aria-label="Time range">
+      {DEFI_RANGES.map((r) => (
+        <button key={r.key} type="button" className={range === r.key ? "on" : ""} aria-pressed={range === r.key} onClick={() => setPicked(r.key)}>
+          {r.key}
+        </button>
+      ))}
+    </div>
+  ) : null;
   return (
-    <Panel title="Stellar DeFi" sub="What each protocol holds and lends, by day" meta={res?.ok ? res.meta : undefined}>
+    <Panel title="Stellar DeFi" sub="What each protocol holds and lends, by day" meta={res?.ok ? res.meta : undefined} controls={tabs}>
       <Body res={res} what="The Stellar DeFi map">
-        {(d) => {
-          if (!d.rows.length) return <p className="text-xs text-muted">No day recorded yet.</p>;
-          const latest = d.rows.reduce((m, r) => (r.day > m ? r.day : m), "");
-          const byProtocol = new Map<string, { name: string; held: number; borrowed: number }>();
-          for (const r of d.rows.filter((x) => x.day === latest)) {
-            const p = byProtocol.get(r.protocol) ?? { name: r.name, held: 0, borrowed: 0 };
-            p.held += r.held_usd ?? 0;
-            p.borrowed += r.borrowed_usd ?? 0;
-            byProtocol.set(r.protocol, p);
-          }
-          const rows = [...byProtocol.values()].sort((a, b) => b.held - a.held);
-          // A protocol or a pool joining the map is not growth: the line has only what was measured all along, and in full.
-          const late = joinedLate(d.rows);
-          const { points, from, short: left } = comparableTotals(
-            d.rows.filter((r) => !late.some((p) => p.protocol === r.protocol)),
-            d.incomplete,
-          );
-          const joined = joinedText(late);
-          const latestShort = (d.incomplete ?? []).find((s) => latest >= s.from && latest <= s.to);
+        {(d, m) => {
+          if (!view?.days.length) return <p className="text-xs text-muted">No day recorded yet.</p>;
           return (
             <div className="gap-6 space-y-3 xl:grid xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:space-y-0">
               <div className="min-w-0 space-y-2">
-                {points.length > 1 ? <TimePanes {...heldView(points)} label="What the protocols hold, by day" first={220} /> : null}
-                {from ? (
-                  <Note>
-                    {points.length > 1
-                      ? `Totals from ${day(from)}, the first day every protocol in the line was measured.`
-                      : `The totals line needs two days with every protocol listed; the first was ${day(from)}.`}
-                  </Note>
-                ) : null}
-                {left ? <Note>{`${left.from === left.to ? `${day(left.from)} is` : `${day(left.from)} to ${day(left.to)} are`} not in the line: Blend's largest pool was not read yet.`}</Note> : null}
-                {joined ? <Note>{joined}</Note> : null}
+                {view.days.length > 1 ? <TimePanes days={view.days} panes={view.panes} label="What the protocols hold and have lent out, by day" first={220} others={96} /> : null}
+                {cutByPlan(d.rows, days, m) ? <PlanCut plan={m.plan} since={dayYear(d.rows[0].day)} further={furtherPlan(plans, m.plan, "daily_days")} /> : null}
+                {view.note ? <Note>{view.note}</Note> : null}
               </div>
               <div className="min-w-0 space-y-2">
                 <table className="w-full">
                   <thead>
                     <tr>
                       <th scope="col" className={HEAD_FIRST}>
-                        {day(latest)}
+                        {day(view.day)}
                       </th>
                       <th scope="col" className={HEAD}>
                         Held
@@ -368,19 +363,19 @@ export function DefiPanel({ res }: { res: Result<DefiAnswer> | null }) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-soft">
-                    {rows.map((p) => (
-                      <tr key={p.name}>
+                    {view.protocols.map((p) => (
+                      <tr key={p.protocol}>
                         <th scope="row" className="py-1 text-left text-[12px] font-normal">
+                          <span aria-hidden className="mr-2 inline-block h-2 w-2 rounded-[2px]" style={{ background: p.color }} />
                           {p.name}
                         </th>
                         <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums">{usd(p.held)}</td>
-                        <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums text-muted">{p.borrowed ? usd(p.borrowed) : ""}</td>
+                        <td className="py-1 pl-3 text-right font-mono text-[12px] tabular-nums text-muted">{p.lent ? usd(p.lent) : ""}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                {latestShort ? <Note>{`${latestShort.name} is short on ${day(latest)}: its largest pool was not read yet.`}</Note> : null}
-                {byProtocol.has("templar-lending") ? <Note>Templar also holds coins that are not on Stellar, such as BTC and ZEC. They are not counted here.</Note> : null}
+                {view.protocols.some((p) => p.protocol === "templar-lending") ? <Note>Templar also holds coins that are not on Stellar, such as BTC and ZEC. They are not counted here.</Note> : null}
               </div>
             </div>
           );
@@ -617,7 +612,7 @@ export function OnchainSection({ version, plan, plans, isPlanKnown }: {
   // Read here because two parts or more show each; these two are every plan's.
   const leverage = usePoll<LeverageAnswer>("onchain_leverage", { from: LEVERAGE_FROM }, 600_000, version, undefined, hasLeverage);
   const liquidations = usePoll<LiquidationsAnswer>("auctions", { limit: LIQUIDATIONS_READ }, 60_000, version, 30 * DAY_MS);
-  const map = usePoll<DefiAnswer>("defi", { min_usd: ONE_ROW_EACH }, 600_000, version, 30 * DAY_MS);
+  const map = usePoll<DefiAnswer>("defi", { from: SDF_ALL_FROM, min_usd: ONE_ROW_EACH }, 600_000, version);
   const wide = (dataset: string) => (opens(dataset) ? "xl:col-span-2" : "xl:col-span-3");
   return (
     <section id="onchain" aria-labelledby="onchain-title" className="scroll-mt-16 space-y-3">
@@ -641,7 +636,7 @@ export function OnchainSection({ version, plan, plans, isPlanKnown }: {
         {opens("ladder") ? <LadderPanel version={version} now={leverage?.ok ? leverage.data.now : null} /> : null}
       </div>
       {opens("borrowers") ? <BorrowersPanel version={version} /> : null}
-      <DefiPanel res={map} />
+      <DefiPanel res={map} plans={plans} />
       {locked.length ? <LockedParts parts={locked} plans={plans} /> : null}
     </section>
   );

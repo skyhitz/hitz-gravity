@@ -122,20 +122,13 @@ export function summaryTiles(now: LeverageNow): Tile[] {
   ];
 }
 
-interface MapAnswer {
-  rows: { day: string; protocol: string; borrowed_usd: number | null }[];
-  /** Days on which a protocol was short of one of its pools. */
-  incomplete?: { protocol: string; from: string; to: string }[];
-}
-
 /** The free plan's figures: what the DeFi map's last day has lent out, and the week's liquidations. */
-export function freeTiles(map: MapAnswer | null, week: LiquidationTotal | undefined): Tile[] {
+export function freeTiles(map: { rows: { day: string; borrowed_usd: number | null }[] } | null, week: LiquidationTotal | undefined): Tile[] {
   const tiles: Tile[] = [];
   if (map?.rows.length) {
     const last = map.rows.reduce((m, r) => (r.day > m ? r.day : m), "");
     const lent = map.rows.filter((r) => r.day === last).reduce((s, r) => s + (r.borrowed_usd ?? 0), 0);
-    const isShort = (map.incomplete ?? []).some((s) => last >= s.from && last <= s.to);
-    tiles.push({ label: "Borrowed", value: dollars(lent), sub: `on ${day(last)}, ${isShort ? "without Blend's largest pool" : "at every lender measured"}` });
+    tiles.push({ label: "Borrowed", value: dollars(lent), sub: `on ${day(last)}, at every lender measured` });
   }
   if (week) tiles.push(weekTile(week));
   return tiles;
@@ -175,8 +168,8 @@ const BORROWED_XLM = "var(--gold)";
 /** What the perpetuals do is there to compare with. */
 const PERPS = "var(--muted)";
 
-/** The lenders that joined after `first`, by the day each began to count. */
-function joinsAfter(first: string, since: readonly Since[]): { from: string; names: string[] }[] {
+/** Those that joined after `first`, by the day each began to count. */
+export function joinsAfter(first: string, since: readonly Pick<Since, "name" | "from">[]): { from: string; names: string[] }[] {
   const byDay = new Map<string, string[]>();
   for (const s of since) if (s.from > first) byDay.set(s.from, [...(byDay.get(s.from) ?? []), s.name]);
   return [...byDay].sort(([a], [b]) => (a < b ? -1 : 1)).map(([from, names]) => ({ from, names }));

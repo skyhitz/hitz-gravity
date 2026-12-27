@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { freeTiles, lateLines, LEVERAGE_FROM, LEVERAGE_RANGES, leverageNotes, loadingText, leverageTable, leverageView, sidesText, summaryTiles, trailingMean, zenexText } from "../app/components/terminal/onchainLeverage.ts";
-import { denseDays, indexAt, lastKnown, paneDomain, paneTicks, paneValue, runs, tickText } from "../app/components/terminal/timePanes.ts";
+import { denseDays, indexAt, lastKnown, paneDomain, paneTicks, paneValue, runs, stackOf, tickText } from "../app/components/terminal/timePanes.ts";
 
 const T = Date.UTC(2026, 11, 23, 3, 6);
 const now = (over = {}) => ({
@@ -43,9 +43,6 @@ test("the free plan's two figures come from the map's last day and the week's li
     { label: "Borrowed", value: "$22.0M", sub: "on Dec 23, at every lender measured" },
     { label: "Liquidated, 7 days", value: "$1.5k", sub: "20 liquidations, $1.4k repaid" },
   ]);
-  const short = [{ protocol: "blend-pools-v2", from: "2026-12-10", to: "2026-12-23" }];
-  assert.equal(freeTiles({ rows, incomplete: short }, week)[0].sub, "on Dec 23, without Blend's largest pool");
-  assert.equal(freeTiles({ rows: rows.slice(0, 1), incomplete: short }, week)[0].value, "$9.00B");
   // Only what has come back: the other card's answer can be late, or refused.
   assert.deepEqual(freeTiles(null, week).map((t) => t.label), ["Liquidated, 7 days"]);
   assert.deepEqual(freeTiles({ rows }, undefined).map((t) => t.label), ["Borrowed"]);
@@ -195,6 +192,17 @@ test("a line breaks where a day is missing, and is dashed into each day counted 
   assert.deepEqual(runs([1, 2, 3, 4], [true, true, false, false]), [{ from: 0, to: 1, dashed: true }, { from: 1, to: 3, dashed: false }]);
   assert.deepEqual(runs([null, 7, null]), [{ from: 1, to: 1, dashed: false }]); // one day alone is a dot
   assert.deepEqual(runs([null, null]), []);
+});
+
+test("stacked series lie on each other: one not begun adds nothing, a missing day leaves no edge above it", () => {
+  const s = (values) => ({ name: "", color: "", values });
+  const { edges, total } = stackOf([s([10, 10, 10, 10]), s([null, 5, null, 5]), s([null, null, 1, 1])]);
+  assert.deepEqual(edges, [
+    { from: [0, 0, 0, 0], to: [10, 10, 10, 10] },
+    { from: [10, 10, 10, 10], to: [null, 15, null, 15] },
+    { from: [10, 15, null, 15], to: [null, null, null, 16] },
+  ]);
+  assert.deepEqual(total, [10, 15, null, 16]);
 });
 
 test("dollars start at zero, and a rate can go under it", () => {
