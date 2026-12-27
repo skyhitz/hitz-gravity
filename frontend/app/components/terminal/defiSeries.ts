@@ -1,102 +1,133 @@
 /**
- * The Stellar DeFi card's totals line. The map grows as protocols are measured (Blend first, the DEXs from
- * Nov 29, 2026, the other lenders from Dec 23), and a protocol joining it must not read as growth: the line counts
- * only days on which every protocol in the latest day's table was measured, and says from when. One that joined well
- * into the window would leave almost no line, so it stays out of it, by name, until the window has moved on. Days on
- * which the data worker says a protocol was short of one of its pools (Blend V2 while V2.1 was not read, December
- * 2026) are left out too.
+ * The Stellar DeFi card: what the protocols hold and have lent out, by day, as bands on each other, on the tab the
+ * viewer picks. The map grew as protocols were measured: Blend from its first day in May 2024, the DEXs from Nov 29,
+ * 2026, the other lenders from Dec 23. One joining the map must not read as growth, nor one leaving it as a fall, so
+ * both are marked; a day on which one could not be read is a gap.
  *
  * Pure and erasable TypeScript, run in Node by tests/terminal-defi.test.mjs. House style: no em-dashes.
  */
-import { dayYear, listed, usd } from "./format.ts";
-import { denseDays, type Pane } from "./timePanes.ts";
+import { dayYear, listed } from "./format.ts";
+import { joinsAfter } from "./onchainLeverage.ts";
+import { cutByPlan, rangeStart } from "./sdfRange.ts";
+import { denseDays, lastKnown, stackOf, type Pane } from "./timePanes.ts";
 
 const DAY_MS = 86_400_000;
 
+/** A protocol's day, all its assets in one row. */
 export interface DefiDayRow {
   day: string;
   protocol: string;
-  name?: string;
+  name: string;
+  /** "lender" or "dex"; null for a protocol the data worker does not list. */
+  category: string | null;
   held_usd: number | null;
-}
-
-/** Days, first to last, on which a protocol's figures are short of one of its pools. */
-export interface ShortDays {
-  protocol: string;
-  from: string;
-  to: string;
+  borrowed_usd: number | null;
 }
 
 export interface DefiAnswer {
-  rows: (DefiDayRow & { name: string; borrowed_usd: number | null })[];
-  incomplete?: (ShortDays & { name: string })[];
+  rows: DefiDayRow[];
 }
 
-/** A protocol the line leaves out, its first day in the window, and what it holds on the latest. */
-export interface Joined {
-  protocol: string;
+export const DEFI_RANGES = [
+  { key: "30D", days: 30 },
+  { key: "90D", days: 90 },
+  { key: "1Y", days: 365 },
+  { key: "All", days: null },
+] as const;
+export type DefiRangeKey = (typeof DEFI_RANGES)[number]["key"];
+
+/** The tab a viewer starts on: a year, or the month their plan has. */
+export const defiDefault = (rows: readonly DefiDayRow[], meta: Parameters<typeof cutByPlan>[2]): DefiRangeKey => (cutByPlan(rows, 365, meta) ? "30D" : "1Y");
+
+/** The bands from the bottom up, a protocol in the first that takes it. */
+const BANDS: { name: string; color: string; takes: (r: DefiDayRow) => boolean }[] = [
+  { name: "Blend", color: "var(--accent)", takes: (r) => r.protocol.startsWith("blend-pools") },
+  { name: "Other lenders", color: "var(--gold)", takes: (r) => r.category === "lender" },
+  { name: "DEXs", color: "var(--magenta)", takes: (r) => r.category === "dex" },
+  { name: "Others", color: "var(--muted)", takes: () => true },
+];
+
+interface Protocol {
   name: string;
+  /** Its first day, and the last one it is expected on. */
   from: string;
-  held: number;
+  to: string;
+  days: Map<string, DefiDayRow>;
 }
 
-/** So many days after the first protocols, and a protocol joined late. */
-const JOIN_DAYS = 7;
+/** Not read for this many days, a protocol is gone rather than late. */
+const GONE_DAYS = 7;
 
-/** The latest day's protocols that joined late, the largest first. */
-export function joinedLate(rows: DefiDayRow[]): Joined[] {
-  const latest = rows.reduce((m, r) => (r.day > m ? r.day : m), "");
-  const its = new Map<string, Joined>();
-  for (const r of rows.filter((x) => x.day === latest)) {
-    const p = its.get(r.protocol) ?? { protocol: r.protocol, name: r.name ?? r.protocol, from: latest, held: 0 };
-    its.set(r.protocol, { ...p, held: p.held + (r.held_usd ?? 0) });
-  }
+function protocolsOf(rows: readonly DefiDayRow[], newest: string): Protocol[] {
+  const its = new Map<string, Protocol>();
   for (const r of rows) {
-    const p = its.get(r.protocol);
-    if (p && r.day < p.from) p.from = r.day;
+    const p = its.get(r.protocol) ?? { name: r.name, from: r.day, to: r.day, days: new Map() };
+    if (r.day < p.from) p.from = r.day;
+    if (r.day > p.to) p.to = r.day;
+    p.days.set(r.day, r);
+    its.set(r.protocol, p);
   }
-  const first = [...its.values()].reduce((m, p) => (p.from < m ? p.from : m), latest);
-  return [...its.values()].filter((p) => Date.parse(p.from) - Date.parse(first) > JOIN_DAYS * DAY_MS).sort((a, b) => b.held - a.held);
+  return [...its.values()].map((p) => (Date.parse(newest) - Date.parse(p.to) < GONE_DAYS * DAY_MS ? { ...p, to: newest } : p));
 }
 
-export function joinedText(late: readonly Joined[]): string | null {
-  if (!late.length) return null;
-  const from = late.reduce((m, p) => (p.from < m ? p.from : m), late[0].from);
-  const held = usd(late.reduce((s, p) => s + p.held, 0));
-  return `The line leaves out ${listed(late.map((p) => p.name))} (${held}${late.length > 1 ? " together" : ""}), measured since ${dayYear(from)}${late.some((p) => p.from > from) ? " or later" : ""}.`;
+/** A band's dollars on a day; null before its first protocol, and on a day one of its protocols was not read. */
+function sumOn(its: readonly Protocol[], day: string, of: (r: DefiDayRow) => number | null): number | null {
+  if (its.every((p) => day < p.from)) return null;
+  const due = its.filter((p) => p.from <= day && day <= p.to).map((p) => p.days.get(day));
+  return due.some((r) => !r) ? null : due.reduce((s, r) => s + (of(r!) ?? 0), 0);
 }
 
-/** Daily held dollars of the latest day's protocols, on days all of them were measured in full; `from` is set when
- *  earlier days were left out, `short` when days were left out because a protocol was short of a pool. */
-export function comparableTotals(rows: DefiDayRow[], incomplete: ShortDays[] = []): { points: [number, number][]; from: string | null; short: { from: string; to: string } | null } {
-  if (!rows.length) return { points: [], from: null, short: null };
-  const latest = rows.reduce((m, r) => (r.day > m ? r.day : m), "");
-  const listed = new Set(rows.filter((r) => r.day === latest).map((r) => r.protocol));
-  const days = new Map<string, { protocols: Set<string>; usd: number }>();
-  for (const r of rows) {
-    const d = days.get(r.day) ?? { protocols: new Set<string>(), usd: 0 };
-    d.protocols.add(r.protocol);
-    if (listed.has(r.protocol)) d.usd += r.held_usd ?? 0;
-    days.set(r.day, d);
-  }
-  const all = [...days.keys()].sort();
-  const measured = all.filter((day) => [...listed].every((p) => days.get(day)!.protocols.has(p)));
-  const isShort = (day: string) => incomplete.some((s) => listed.has(s.protocol) && day >= s.from && day <= s.to);
-  const kept = measured.filter((day) => !isShort(day));
-  const left = measured.filter(isShort);
-  const first = measured[0];
+export interface DefiView {
+  days: string[];
+  panes: Pane[];
+  /** The last day everything was read on, and what each protocol held and had lent out then, band by band. */
+  day: string | null;
+  protocols: { protocol: string; name: string; color: string; held: number; lent: number | null }[];
+  /** What was first or last measured inside the days shown. */
+  note: string | null;
+}
+
+/** The card on its last `count` days; null for all of them. */
+export function defiView(rows: readonly DefiDayRow[], count: number | null): DefiView {
+  if (!rows.length) return { days: [], panes: [], day: null, protocols: [], note: null };
+  const newest = rows.reduce((m, r) => (r.day > m ? r.day : m), "");
+  const all = denseDays(rows.reduce((m, r) => (r.day < m ? r.day : m), newest), newest);
+  const bands = BANDS.map((b) => ({ ...b, its: protocolsOf(rows.filter((r) => BANDS.find((x) => x.takes(r)) === b), newest) }))
+    .filter((b) => b.its.length)
+    .map((b) => ({ ...b, from: b.its.reduce((m, p) => (p.from < m ? p.from : m), newest) }));
+  const start = rangeStart(newest, count);
+  // Not from a day with a gap: a band missing on the first day would read as one not measured yet.
+  const isWhole = (d: string) => bands.every((b) => d < b.from || sumOn(b.its, d, (r) => r.held_usd) !== null);
+  const days = all.slice(all.findIndex((d) => (start === null || d >= start) && isWhole(d)));
+
+  /** A band joins by its name, and a protocol that joined it later by its own. Blend's second version is Blend's own
+   *  history. */
+  const joined = (among: typeof bands) =>
+    joinsAfter(days[0], among.filter((b) => b !== bands[0]).flatMap((b) => [{ name: b.name, from: b.from }, ...b.its.filter((p) => p.from > b.from)]));
+  /** Those gone, by the last day they were read. */
+  const left = (among: typeof bands) => joinsAfter(days[0], among.flatMap((b) => b.its.filter((p) => p.to < newest).map((p) => ({ name: p.name, from: p.to }))));
+  const marks = (sign: string, on: ReturnType<typeof joinsAfter>) => on.map((j) => ({ at: days.indexOf(j.from), text: `${sign} ${j.names.join(", ")}` }));
+  const pane = (stack: string, among: typeof bands, of: (r: DefiDayRow) => number | null): Pane => ({
+    stack,
+    unit: "usd",
+    series: among.map((b) => ({ name: b.name, color: b.color, values: days.map((d) => sumOn(b.its, d, of)) })),
+    marks: [...marks("+", joined(among)), ...marks("-", left(among))].sort((a, b) => a.at - b.at),
+  });
+  const held = pane("Held", bands, (r) => r.held_usd);
+  const lenders = bands.filter((b) => b.its.some((p) => [...p.days.values()].some((r) => r.borrowed_usd !== null)));
+  const day = days[lastKnown(stackOf(held.series).total)];
+  const said = (what: string, on: ReturnType<typeof joinsAfter>) => (on.length ? [`${what}: ${on.map((j) => `${listed(j.names)} on ${dayYear(j.from)}`).join("; ")}.`] : []);
+  const isAlone = bands.length > 1 && bands.slice(1).every((b) => b.from > days[0]);
   return {
-    short: left.length ? { from: left[0], to: left[left.length - 1] } : null,
-    points: kept.map((day): [number, number] => [Date.parse(`${day}T00:00:00Z`) / 1000, days.get(day)!.usd]),
-    from: first !== undefined && all.some((day) => day < first) ? first : null,
+    days,
+    panes: lenders.length ? [held, pane("Lent out", lenders, (r) => r.borrowed_usd)] : [held],
+    day,
+    protocols: bands.flatMap((b) =>
+      b.its
+        .flatMap((p) => p.days.get(day) ?? [])
+        .map((r) => ({ protocol: r.protocol, name: r.name, color: b.color, held: r.held_usd ?? 0, lent: r.borrowed_usd }))
+        .sort((x, y) => y.held - x.held),
+    ),
+    note: [...said("First measured", joined(bands)), ...(isAlone ? [`${bands[0].name} alone before that.`] : []), ...said("Last measured", left(bands))].join(" ") || null,
   };
-}
-
-/** The line as a chart (TimePanes.tsx): a day left out is a gap in it. */
-export function heldView(points: readonly [number, number][]): { days: string[]; panes: Pane[] } {
-  if (!points.length) return { days: [], panes: [] };
-  const known = points.map(([t, v]): [string, number] => [new Date(t * 1000).toISOString().slice(0, 10), v]);
-  const at = new Map(known);
-  const days = denseDays(known[0][0], known[known.length - 1][0]);
-  return { days, panes: [{ unit: "usd", series: [{ name: "Held", color: "var(--accent)", values: days.map((d) => at.get(d) ?? null) }] }] };
 }

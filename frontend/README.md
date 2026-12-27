@@ -303,13 +303,14 @@ data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
 - **On-chain lending and leverage** (`OnchainPanels.tsx`): what every pool
   of Blend, BLNT, Templar and XOXNO holds and lends, the debt XLM backs by
   day since May 2024 beside the perpetuals, large moves, liquidations,
-  borrowers and the Stellar DeFi map. The data worker measures all of it
-  from the ledgers, and the cards say what it could not read, or match to a
-  borrower. A part the visitor's plan does not open asks for nothing and is
-  named at the end of the section with the plan that opens it
-  (`planReach.ts` reads the plan table; the gate decides). A line that steps
-  because a lender or a pool joined is marked there, so it does not read as
-  growth.
+  borrowers and the Stellar DeFi map by day (Blend since May 2024, the DEXs
+  since Nov 29, 2026, the other lenders since Dec 23, 2026). The data worker
+  measures all of it from the ledgers, and the cards say what it could not
+  read, or match to a borrower. A part the visitor's plan does not open asks
+  for nothing and is named at the end of the section with the plan that opens
+  it (`planReach.ts` reads the plan table; the gate decides). A line that
+  steps because a lender or a pool joined is marked there, so it does not read
+  as growth.
 
 - **Data:** read on every request from the data worker's read-only
   `MarketData` entry point through the `MARKET` service binding

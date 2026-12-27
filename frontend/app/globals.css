@@ -17,6 +17,9 @@
   --yellow: #ffd60a;
   /* Traction series. Validated for charts on --card (yellow is too light). */
   --gold: #b38b0a;
+  /* The DeFi card's DEXs. Beside --accent and --gold, a color-blind reader
+     tells all three apart (purple beside --accent is lost). */
+  --magenta: #d6409f;
   --muted: #8e8e93;
   --muted-soft: #5a5a5e;
 

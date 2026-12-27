@@ -1,8 +1,9 @@
 "use client";
 /**
  * Daily charts under each other on one set of dates. Each pane has its own scale and, over it, the name and value of
- * each line; the panes share the days, the crosshair and the date, so a day reads down the whole stack. The values
- * are the pointed day's, or the latest. Pointer, or the arrow keys: Shift moves 30 days, Home and End go to the ends.
+ * each line, or of each band and their sum; the panes share the days, the crosshair and the date, so a day reads down
+ * all of them. The values are the pointed day's, or the latest. Pointer, or the arrow keys: Shift moves 30 days, Home
+ * and End go to the ends.
  * The geometry is in timePanes.ts, the look is the site's single chart's (TimeSeriesChart.tsx).
  *
  * House style: no em-dashes.
@@ -10,12 +11,16 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { axisLabel, dailyTicks, tickCount } from "../chartTime";
 import { dayYear } from "./format";
-import { indexAt, lastKnown, paneDomain, paneTicks, paneValue, runs, tickText, type Pane } from "./timePanes";
+import { indexAt, lastKnown, paneDomain, paneTicks, paneValue, runs, stackOf, tickText, type Pane } from "./timePanes";
 
 const PAD = { top: 8, right: 54, bottom: 5, left: 2 };
 const AXIS_H = 18;
-/** A pane this tall has room for a third label on its axis. */
-const TALL = 130;
+/** A pane's axis has a label for so many pixels, two at the least. */
+const TICK_PX = 55;
+/** The words of each mark after the first take a row of their own over the lines. */
+const MARK_ROW = 12;
+const BAND_FILL = 0.22;
+const WASH_FILL = 0.08;
 
 const seconds = (day: string) => Date.parse(`${day}T00:00:00Z`) / 1000;
 const inColor = (color: string) => ({ "--series": color }) as CSSProperties;
@@ -42,34 +47,48 @@ export function TimePanes({ days, panes, label, first = 170, others = 84 }: {
   }, []);
 
   const inner = width - PAD.left - PAD.right;
+  const stacks = useMemo(() => panes.map((p) => (p.stack ? stackOf(p.series) : null)), [panes]);
   const plots = useMemo(() => {
     if (inner <= 0 || days.length < 2) return [];
     const x = (i: number) => PAD.left + (i / (days.length - 1)) * inner;
+    const zero = days.map(() => 0);
     return panes.map((pane, p) => {
       const h = p ? others : first;
-      const [lo, hi] = paneDomain(pane.series.map((s) => s.values));
-      const y = (v: number) => PAD.top + (1 - (v - lo) / (hi - lo)) * (h - PAD.top - PAD.bottom);
-      const at = (values: (number | null)[], i: number) => `${x(i).toFixed(1)},${y(values[i]!).toFixed(1)}`;
+      const stack = stacks[p];
+      // Each line, and what the area under it stands on.
+      const edges = stack?.edges ?? pane.series.map((s) => ({ from: zero, to: s.values }));
+      const [lo, hi] = paneDomain(edges.map((e) => e.to));
+      const top = PAD.top + MARK_ROW * Math.max(0, (pane.marks?.length ?? 0) - 1);
+      const y = (v: number) => top + (1 - (v - lo) / (hi - lo)) * (h - top - PAD.bottom);
+      const points = (values: readonly (number | null)[], from: number, to: number) => values.slice(from, to + 1).map((v, k) => `${x(from + k).toFixed(1)},${y(v!).toFixed(1)}`);
+      const wash = pane.series.length === 1 && lo === 0 ? WASH_FILL : 0;
+      const lines = pane.series.map((s, k) => {
+        const { from, to } = edges[k];
+        return {
+          ...s,
+          at: to,
+          fill: stack ? BAND_FILL : wash,
+          runs: runs(to, s.dashed).map((r) => {
+            const path = `M${points(to, r.from, r.to).join("L")}`;
+            // A band that begins under another rises from nothing the day before, so no hole opens between the two.
+            const base = edges.slice(k + 1).some((e) => (e.to[r.from - 1] ?? null) !== null) ? r.from - 1 : r.from;
+            return { ...r, path, area: `${path}L${points(from, base, r.to).reverse().join("L")}Z` };
+          }),
+        };
+      });
       return {
         h,
         y,
         isSigned: lo < 0,
-        ticks: paneTicks([lo, hi], h >= TALL ? 3 : 2),
-        lines: pane.series.map((s) => ({
-          ...s,
-          // A wash under the line, where it is the only one.
-          hasWash: pane.series.length === 1 && lo === 0,
-          runs: runs(s.values, s.dashed).map((r) => {
-            const path = Array.from({ length: r.to - r.from + 1 }, (_, k) => `${k ? "L" : "M"}${at(s.values, r.from + k)}`).join("");
-            return { ...r, path, area: `${path}L${x(r.to).toFixed(1)},${y(0).toFixed(1)}L${x(r.from).toFixed(1)},${y(0).toFixed(1)}Z` };
-          }),
-        })),
+        ticks: paneTicks([lo, hi], Math.max(2, Math.round(h / TICK_PX))),
+        // A band's line goes over the fill of the one above it.
+        lines: stack ? lines.reverse() : lines,
       };
     });
-  }, [days, panes, inner, first, others]);
+  }, [days, panes, stacks, inner, first, others]);
 
   const last = days.length - 1;
-  const rest = panes.length ? lastKnown(panes[0].series[0].values) : 0;
+  const rest = panes.length ? lastKnown(stacks[0]?.total ?? panes[0].series[0].values) : 0;
   const pointed = active !== null && active <= last ? active : null;
   const on = pointed ?? rest;
   const left = (i: number) => PAD.left + (last ? i / last : 0) * inner;
@@ -85,7 +104,11 @@ export function TimePanes({ days, panes, label, first = 170, others = 84 }: {
     e.preventDefault();
   };
 
-  const reading = panes.flatMap((p) => p.series.map((s) => `${s.name} ${paneValue(s.values[on] ?? null, p.unit)}`)).join(", ");
+  /** What is read off a pane on that day: its sum, when it has one, then each line or band. */
+  const values = panes.map((pane, p) =>
+    [...(pane.stack ? [{ name: pane.stack, color: null, values: stacks[p]!.total }] : []), ...pane.series].map((s) => ({ name: s.name, color: s.color, value: paneValue(s.values[on] ?? null, pane.unit) })),
+  );
+  const reading = values.flat().map((v) => `${v.name} ${v.value}`).join(", ");
   return (
     <div
       ref={wrap}
@@ -102,14 +125,14 @@ export function TimePanes({ days, panes, label, first = 170, others = 84 }: {
       {panes.map((pane, p) => {
         const plot = plots[p];
         return (
-          <div key={pane.series[0].name}>
+          <div key={pane.stack ?? pane.series[0].name}>
             <div className="flex items-baseline justify-between gap-3 text-[11px] leading-snug">
               <span className="flex min-w-0 flex-wrap gap-x-4">
-                {pane.series.map((s) => (
-                  <span key={s.name} className="flex items-baseline gap-1.5">
-                    <span aria-hidden className="h-0.5 w-3 shrink-0 self-center rounded-full" style={{ background: s.color }} />
-                    <span className="text-muted">{s.name}</span>
-                    <span className="font-mono tabular-nums">{paneValue(s.values[on] ?? null, pane.unit)}</span>
+                {values[p].map((v) => (
+                  <span key={v.name} className="flex items-baseline gap-1.5">
+                    {v.color ? <span aria-hidden className={`shrink-0 self-center ${pane.stack ? "h-2 w-2 rounded-[2px]" : "h-0.5 w-3 rounded-full"}`} style={{ background: v.color }} /> : null}
+                    <span className="text-muted">{v.name}</span>
+                    <span className="font-mono tabular-nums">{v.value}</span>
                   </span>
                 ))}
               </span>
@@ -130,9 +153,9 @@ export function TimePanes({ days, panes, label, first = 170, others = 84 }: {
                     // The words lean toward the middle, and a second mark's sit under the first's.
                     const isLate = x > PAD.left + inner / 2;
                     return (
-                      <g key={m.at}>
+                      <g key={m.text}>
                         <line className="cross" x1={x} x2={x} y1={0} y2={plot.h} strokeDasharray="1 3" />
-                        <text className="tick" x={x + (isLate ? -6 : 6)} y={9 + k * 12} textAnchor={isLate ? "end" : "start"} stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
+                        <text className="tick" x={x + (isLate ? -6 : 6)} y={9 + k * MARK_ROW} textAnchor={isLate ? "end" : "start"} stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
                           {m.text}
                         </text>
                       </g>
@@ -144,15 +167,15 @@ export function TimePanes({ days, panes, label, first = 170, others = 84 }: {
                 <g key={s.name} style={inColor(s.color)}>
                   {s.runs.map((r) =>
                     r.from === r.to ? (
-                      <circle key={r.from} cx={left(r.from)} cy={plot.y(s.values[r.from]!)} r={1.5} fill={s.color} />
+                      <circle key={r.from} cx={left(r.from)} cy={plot.y(s.at[r.from]!)} r={1.5} fill={s.color} />
                     ) : (
                       <g key={r.from}>
-                        {s.hasWash ? <path d={r.area} fill={s.color} fillOpacity={0.08} /> : null}
+                        {s.fill ? <path d={r.area} fill={s.color} fillOpacity={s.fill} /> : null}
                         <path className="line" d={r.path} strokeDasharray={r.dashed ? "3 5" : undefined} />
                       </g>
                     ),
                   )}
-                  {(s.values[on] ?? null) === null ? null : <circle className="end" cx={left(on)} cy={plot.y(s.values[on]!)} r={4} />}
+                  {(s.at[on] ?? null) === null ? null : <circle className="end" cx={left(on)} cy={plot.y(s.at[on]!)} r={4} />}
                 </g>
               ))}
             </svg>
