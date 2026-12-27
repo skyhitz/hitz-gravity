@@ -17,7 +17,8 @@ permissions: {}
 
 jobs:
   release-sovereign-vault:
-    if: github.ref_type == 'tag'
+    # release.yml says why, and what the pin below holds for.
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'sovereign-vault-v') && !contains(github.ref_name, '_')
     permissions:
       contents: write
       id-token: write

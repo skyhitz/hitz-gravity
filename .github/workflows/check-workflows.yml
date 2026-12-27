@@ -1,5 +1,6 @@
-# Checks the workflows against the rules in .github/workflows.test.mjs, on
-# every pull request and push to main that changes .github/.
+# Checks the workflows against the rules in .github/workflow-rules.mjs, and the
+# lockfiles of what they install, on every pull request and push to main that
+# changes one of them.
 
 name: Check workflows
 
@@ -7,10 +8,14 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "docs/package-lock.json"
+      - "frontend/pnpm-lock.yaml"
   push:
     branches: [main]
     paths:
       - ".github/**"
+      - "docs/package-lock.json"
+      - "frontend/pnpm-lock.yaml"
 
 permissions: {}
 

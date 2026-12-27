@@ -1,17 +1,24 @@
 # Deploys the site and its Worker (frontend/) to Cloudflare on every push to
-# main that touches frontend/ or WHITEPAPER.md (the build writes it into the
-# site as /whitepaper.md), and on demand from the Actions tab.
+# main that touches frontend/, WHITEPAPER.md (the build writes it into the
+# site as /whitepaper.md) or the wrangler that deploys it, and on demand from
+# the Actions tab.
 #
 #   build    Installs from the lockfile, runs the tests, builds the static
 #            export. That runs the code of hundreds of packages, so this job
 #            holds no secret.
 #   deploy   The only job that gets the Cloudflare token. It runs wrangler and
 #            no other package's code:
-#              1. Apply pending D1 migrations. A Worker that reads a new schema
+#              1. Bundle the Worker from the checkout. A step of its own,
+#                 without the token: a package can have the bundler read any
+#                 file, the environment of its process too.
+#              2. Apply pending D1 migrations. A Worker that reads a new schema
 #                 must not go out before it; with nothing pending this is a
 #                 no-op.
-#              2. wrangler deploy: the Worker, bundled here from the checkout,
-#                 and the build job's static export, together.
+#              3. wrangler deploy: that Worker, as it is, and the build job's
+#                 static export, together.
+#
+# The static export is kept for a day. To run a deploy again after that, choose
+# "Re-run all jobs", not only the failed one.
 #
 # Needs two secrets in the repository's "Cloudflare" environment (Settings,
 # Environments, Cloudflare):
@@ -101,7 +108,7 @@ jobs:
       contents: read
     defaults:
       run:
-        shell: bash
+        shell: bash # by name, so that a step also fails when a command before a | does
         working-directory: frontend
     env:
       WRANGLER: ../.github/wrangler/node_modules/.bin/wrangler
@@ -146,6 +153,9 @@ jobs:
           corepack enable
           pnpm install --frozen-lockfile --prod --ignore-scripts
 
+      - name: Bundle the Worker
+        run: $WRANGLER deploy --dry-run --outdir ../worker
+
       - name: D1 migrations
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -158,5 +168,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: >-
-          $WRANGLER deploy --message "GitHub Actions, ${GITHUB_REF_NAME} ${GITHUB_SHA::7}"
+          $WRANGLER deploy ../worker/worker.js --config wrangler.toml --no-bundle
+          --message "GitHub Actions, ${GITHUB_REF_NAME} ${GITHUB_SHA::7}"
           | sed -uE 's/(Version ID: ).*/\1see the Cloudflare dashboard/'

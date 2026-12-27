@@ -1,6 +1,6 @@
 # Deploys docs.skyhitz.io (the Cloudflare Pages project skyhitz-docs) on every
-# push to main that changes what the site is built from, and on demand from the
-# Actions tab.
+# push to main that changes what the site is built from or the wrangler that
+# deploys it, and on demand from the Actions tab.
 #
 # The site is built from docs/ and from the repo markdown that
 # docs/scripts/sync.mjs publishes (its PAGES list). The paths below must name
@@ -13,6 +13,9 @@
 #   deploy   wrangler pages deploy to the production branch (main). The only
 #            job that gets the Cloudflare token; it runs wrangler
 #            (.github/wrangler) and no other package's code.
+#
+# The built site is kept for a day. To run a deploy again after that, choose
+# "Re-run all jobs", not only the failed one.
 #
 # Uses the same secrets as deploy-frontend.yml, from the repository's
 # "Cloudflare" environment (Settings, Environments, Cloudflare):
@@ -127,6 +130,10 @@ jobs:
           name: docs
           path: docs/build
 
+      # wrangler takes a _worker.js in it for a program, and bundles that with the token at hand.
+      - name: The pages are all there, and no program
+        run: test -s docs/build/index.html && test ! -e docs/build/_worker.js
+
       - name: Install wrangler
         run: npm ci --ignore-scripts --prefix .github/wrangler
 
@@ -140,3 +147,4 @@ jobs:
           --branch main
           --commit-hash "$GITHUB_SHA"
           --commit-message "GitHub Actions, ${GITHUB_SHA::7}"
+          --no-bundle

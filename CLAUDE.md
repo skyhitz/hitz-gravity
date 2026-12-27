@@ -40,4 +40,5 @@ Alejo merging a pull request is the approval for everything that merge deploys a
 3. When the job is done, open a pull request into main, every time. Never push to main directly.
 4. Merging into main deploys. skyhitz.io: when `frontend/` or `WHITEPAPER.md` changed, pending D1
    migrations first (`.github/workflows/deploy-frontend.yml`). docs.skyhitz.io: when `docs/` or a
-   markdown file it publishes changed (`.github/workflows/deploy-docs.yml`).
+   markdown file it publishes changed (`.github/workflows/deploy-docs.yml`). Each also when its
+   workflow file changed, and both when `.github/wrangler/` did.
