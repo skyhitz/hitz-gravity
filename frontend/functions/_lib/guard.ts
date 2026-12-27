@@ -2,6 +2,7 @@
 // them around the dispatch table:
 //
 //   - a cap on how much request body is ever buffered,
+//   - a refusal of what another site makes a visitor's browser send,
 //   - security headers on every answer the Worker writes,
 //   - cache keys that ignore query parameters a route never reads,
 //   - which of Cloudflare's rate limiters a request counts against,
@@ -59,6 +60,30 @@ export async function readText(request: Request, max: number = MAX_BODY_BYTES): 
     at += chunk.byteLength;
   }
   return new TextDecoder().decode(all);
+}
+
+/** True for a JSON body, and only then: "text/plain; application/json" is text, which any site may send. */
+export function isJson(request: Request): boolean {
+  return (request.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase() === "application/json";
+}
+
+// ─── Other sites ─────────────────────────────────────────────────────────────
+
+/**
+ * True when a page on another site made this request. Browsers say where a
+ * request that isn't a plain read comes from (Origin; Sec-Fetch-Site), and a
+ * page can't change what they say. Programs send neither and are let through:
+ * they carry nobody's cookies but their own.
+ *
+ * "Another site" is any other origin, other names under skyhitz.io included:
+ * the cookies' SameSite rule treats those as this site, so it alone would let
+ * a hole in one of them act for whoever is signed in here.
+ */
+export function crossSite(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin !== null) return origin !== new URL(request.url).origin;
+  const from = request.headers.get("Sec-Fetch-Site");
+  return from !== null && from !== "same-origin" && from !== "none";
 }
 
 // ─── Response headers ────────────────────────────────────────────────────────
@@ -154,6 +179,20 @@ export async function withinEdgeLimits(
 }
 
 // ─── Secrets ─────────────────────────────────────────────────────────────────
+
+/** SHA-256 of a text, in lowercase hex. */
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * An error's message as it may go to a log: without email addresses. The
+ * mailer and the network quote what they were given.
+ */
+export function forLog(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).replace(/[^\s<>"'(),:;]+@[^\s<>"'(),:;]+/g, "<address>");
+}
 
 /**
  * Whether two secrets are equal, in time that doesn't depend on where they

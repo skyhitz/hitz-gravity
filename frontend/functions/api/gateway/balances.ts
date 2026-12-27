@@ -31,8 +31,6 @@ export async function GET(request: Request, env: Env): Promise<Response> {
     const info = await getAccountInfo(env, publicKey);
     return json(info);
   } catch (err) {
-    return serverError(
-      `balances fetch failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    return serverError("balances", err);
   }
 }

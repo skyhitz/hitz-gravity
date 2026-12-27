@@ -1,7 +1,7 @@
 // The guards every request passes through (functions/_lib/guard.ts): the cap
-// on request bodies, the security headers, cache keys that can't be dodged
-// with a made-up query parameter, and which rate limiter a request counts
-// against.
+// on request bodies, what counts as another site's request, the security
+// headers, cache keys that can't be dodged with a made-up query parameter,
+// which rate limiter a request counts against, and what may go to a log.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,7 +10,9 @@ import {
   MAX_BODY_BYTES,
   SECURITY_HEADERS,
   cacheKey,
+  crossSite,
   declaresOversizeBody,
+  forLog,
   isCostly,
   readText,
   secretsEqual,
@@ -55,6 +57,21 @@ test("a streamed body is cut off at the cap", async () => {
   const chunk = "x".repeat(1024);
   await assert.rejects(readText(streamed(Array(8).fill(chunk)), 4096), BodyTooLarge);
   assert.equal((await readText(streamed(Array(4).fill(chunk)), 4096)).length, 4096);
+});
+
+// ─── Other sites ─────────────────────────────────────────────────────────────
+
+test("a request is the site's own only when the browser says it comes from this very origin", () => {
+  const from = (headers, url) => crossSite(new Request(url ?? "https://skyhitz.io/api/auth/login", { method: "POST", headers }));
+  assert.equal(from({ Origin: "https://skyhitz.io", "Sec-Fetch-Site": "same-origin" }), false);
+  assert.equal(from({}), false, "a program says nothing");
+  assert.equal(from({ "Sec-Fetch-Site": "none" }), false, "typed in the address bar");
+  assert.equal(from({ Origin: "http://localhost:8787" }, "http://localhost:8787/api/auth/login"), false, "wrangler dev");
+  for (const Origin of ["https://evil.example", "https://docs.skyhitz.io", "https://skyhitz.io.evil.example", "http://skyhitz.io", "https://skyhitz.io:8443", "null", ""]) {
+    assert.equal(from({ Origin }), true, Origin);
+    assert.equal(from({ Origin, "Sec-Fetch-Site": "same-origin" }), true, "Origin decides when both are there");
+  }
+  for (const site of ["cross-site", "same-site"]) assert.equal(from({ "Sec-Fetch-Site": site }), true, site);
 });
 
 // ─── Response headers ────────────────────────────────────────────────────────
@@ -126,7 +143,7 @@ test("writes and the gateway's own routes are the costly ones", () => {
     ["POST", "/mcp"],
     ["POST", "/api/terminal/checkout"],
     ["POST", "/api/auth/login"],
-    ["GET", "/api/auth/verify"],
+    ["POST", "/api/auth/verify"],
     ["GET", "/api/auth/session"],
     ["GET", "/api/gateway/balances"],
     ["POST", "/api/admin/legacy-reparation"],
@@ -191,6 +208,12 @@ test("a missing or failing limiter lets requests through", async () => {
 });
 
 // ─── Secrets ─────────────────────────────────────────────────────────────────
+
+test("an error goes to the log without the addresses in it", () => {
+  assert.equal(forLog(new Error("550 <a.b+c@sub.example.com> refused; cc 'd@e.io', f@g.org")), "550 <<address>> refused; cc '<address>', <address>");
+  assert.equal(forLog("reparation:alice@gmail.com not found"), "reparation:<address> not found");
+  assert.equal(forLog(new Error("tx abc failed: AAAA")), "tx abc failed: AAAA");
+});
 
 test("secrets compare equal only when they are", async () => {
   assert.equal(await secretsEqual("correct horse battery staple", "correct horse battery staple"), true);

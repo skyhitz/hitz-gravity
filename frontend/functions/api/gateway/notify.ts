@@ -4,10 +4,10 @@
 //
 // Called by the frontend AFTER a "send to email" transfer lands. Emails the
 // recipient a one-click claim link that auto-signs them in:
-//   - We mint a single-use token and stash it in KV (same shape as
-//     /api/auth/login).
-//   - The email points at /auth/verify?token=… so the recipient lands
-//     signed-in and immediately sees the transferred balance.
+//   - We issue a single-use sign-in token, as /api/auth/login does.
+//   - The email points at /auth/verify?token=…. The recipient didn't ask for
+//     it from any browser, so the page first asks whether to sign in as them,
+//     and then shows the transferred balance.
 //   - Claim tokens get a longer TTL than ordinary login tokens (7 days
 //     vs. 10 min); a recipient might not check email until later but the
 //     convenience link should still work.
@@ -21,12 +21,13 @@
 // to any address, from our domain, as often as they wanted.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { isValidEmail, renderClaimEmail, sendMail } from "../../_lib/email";
+import { isValidEmail } from "../../../app/lib/emailAddress";
+import { renderClaimEmail, sendMail } from "../../_lib/email";
 import { gatewayPolicy } from "../../_lib/gateway-policy";
 import { badRequest, clientIp, json, readJson, serverError, tooManyRequests } from "../../_lib/http";
 import { deriveAddress, emailDigest, normalizeEmail } from "../../_lib/derive";
-import { notifyCallerLimits, notifyTransferLimits } from "../../_lib/limits";
-import { newMagicToken } from "../../_lib/magic-token";
+import { mailboxOf, notifyCallerLimits, notifyTransferLimits } from "../../_lib/limits";
+import { dropToken, issueToken } from "../../_lib/magic-token";
 import { hit } from "../../_lib/rate-limit";
 import { readSession } from "../../_lib/session";
 import { VAULT_ID } from "../../_lib/vault-api";
@@ -92,7 +93,7 @@ async function findTransfer(env: Env, hash: string, recipient: string): Promise<
 export async function POST(request: Request, env: Env): Promise<Response> {
   const body = await readJson<Body>(request);
   if (!body) return badRequest("invalid body");
-  if (!body.toEmail || typeof body.toEmail !== "string" || !isValidEmail(body.toEmail) || body.toEmail.length > 254) {
+  if (!body.toEmail || typeof body.toEmail !== "string" || !isValidEmail(body.toEmail)) {
     return badRequest("valid toEmail required");
   }
   const hash = typeof body.hash === "string" ? body.hash.trim().toLowerCase() : "";
@@ -116,14 +117,14 @@ export async function POST(request: Request, env: Env): Promise<Response> {
   try {
     transfer = await findTransfer(env, hash, await deriveAddress(email, env.MASTER_SECRET));
   } catch (err) {
-    return serverError(`could not read the transfer: ${err instanceof Error ? err.message : String(err)}`);
+    return serverError("notify", err, "The transfer could not be read from the network. Try again shortly.");
   }
   if (!transfer) return badRequest("no recent transfer to that email with this hash");
 
   // The recipient's emails per day and everyone's per hour are charged only
   // now, for a transfer that exists: requests naming no real transfer can't
   // use them up.
-  const allowance = await hit(env.DB, notifyTransferLimits(digest));
+  const allowance = await hit(env.DB, notifyTransferLimits(await emailDigest(mailboxOf(email))));
   if (!allowance.ok) return tooManyRequests(allowance.retryAfter);
   await env.MAGIC_LINKS.put(sentKey, digest, { expirationTtl: CLAIM_TOKEN_TTL_SECONDS });
 
@@ -131,15 +132,8 @@ export async function POST(request: Request, env: Env): Promise<Response> {
   const session = await readSession(request, env);
   const fromLabel = session && session.publicKey === transfer.from ? session.email : "A HITZ user";
 
-  // Mint a single-use login token so the claim link also signs the
-  // recipient in. Same KV record shape as /api/auth/login — the existing
-  // /api/auth/verify handler consumes it transparently.
-  const token = newMagicToken();
-  await env.MAGIC_LINKS.put(
-    token,
-    JSON.stringify({ email, createdAt: Date.now() }),
-    { expirationTtl: CLAIM_TOKEN_TTL_SECONDS }
-  );
+  // The claim link also signs the recipient in.
+  const token = await issueToken(env.MAGIC_LINKS, { email }, CLAIM_TOKEN_TTL_SECONDS);
   const claimLink = `${env.APP_URL}/auth/verify/?token=${token}`;
 
   try {
@@ -157,13 +151,10 @@ export async function POST(request: Request, env: Env): Promise<Response> {
     });
     return json({ ok: true });
   } catch (err) {
-    // Swallow the minted token if delivery failed — otherwise we leave a
-    // live login credential in KV for a recipient who never gets the
-    // email to claim it. The transfer can be announced again.
-    await env.MAGIC_LINKS.delete(token);
+    // Withdraw the token if delivery failed: a live sign-in credential for
+    // a recipient who never gets it. The transfer can be announced again.
+    await dropToken(env.MAGIC_LINKS, token);
     await env.MAGIC_LINKS.delete(sentKey);
-    return serverError(
-      `failed to send email: ${err instanceof Error ? err.message : String(err)}`
-    );
+    return serverError("notify", err, "The email could not be sent. Try again in a few minutes.");
   }
 }

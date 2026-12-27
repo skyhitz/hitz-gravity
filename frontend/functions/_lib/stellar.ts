@@ -16,6 +16,7 @@
 // endpoints: anything it hands out for the asking can be collected in bulk.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
+import type { PaymentOutcome, SignedPayment } from "./claim-ledger.ts";
 import { emailDigest, getServerKeys } from "./derive";
 import { recordSponsored } from "./gateway-accounts.ts";
 import { FEE_BUMP_BASE_FEE, MAX_RESOURCE_FEE, onlySourceAuth, type AllowedCall, type GatewayPolicy } from "./gateway-policy.ts";
@@ -196,15 +197,64 @@ async function loadSponsorAccount(
   }
 }
 
+// ─── Claim payouts ───────────────────────────────────────────────────────
+//
+// The two payments the sponsor makes out of its own funds. Neither is sent
+// before `signed` has resolved: the claim ledger (claim-ledger.ts) writes the
+// transaction down there, so that whatever happens next, somebody can find
+// out what became of it with `paymentOutcome` instead of paying again.
+
+type BeforeSend = (payment: SignedPayment) => Promise<void>;
+
+const signedPayment = (tx: StellarSdk.Transaction): SignedPayment => ({
+  hash: tx.hash().toString("hex"),
+  expiresAt: Number(tx.timeBounds?.maxTime ?? 0),
+});
+
 /**
- * Send a classic tx signed + fee-paid by the sponsor. Used for account
- * bootstraps where the target doesn't exist yet (so it can't be the source).
+ * How long after a payment expired its absence from Horizon means that it
+ * never happened. Horizon is many servers, and they don't all take a new
+ * ledger in at the same moment.
  */
+const SETTLED_AFTER_S = 120;
+const DAY_S = 86_400;
+
+/**
+ * What became of a payment that was signed and may have been sent. Asked of
+ * Horizon, which keeps about a year of transactions; the RPC forgets them
+ * within days.
+ *
+ * That Horizon doesn't have it means it never happened only if Horizon's
+ * ledgers reach from before the payment was signed until well after it
+ * expired. Otherwise nobody can say, and the answer is "open".
+ */
+export async function paymentOutcome(env: Env, { hash, expiresAt }: SignedPayment): Promise<PaymentOutcome> {
+  const ask = async (path: string) => {
+    const res = await fetch(`${env.HORIZON_URL}${path}`, { cache: "no-store" });
+    if (!res.ok && res.status !== 404) throw new Error(`Horizon answered ${res.status}`);
+    return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
+  };
+  const seconds = (time: unknown) => Date.parse(String(time)) / 1000;
+
+  // How far Horizon has got comes first: any ledger it already had then is in the second answer.
+  const root = await ask("/");
+  const tx = await ask(`/transactions/${hash}`);
+  if (tx) {
+    if (typeof tx.successful !== "boolean") throw new Error("Horizon's answer about a payment is unreadable");
+    return tx.successful ? "landed" : "void";
+  }
+  if (!(seconds(root?.history_latest_ledger_closed_at) > expiresAt + SETTLED_AFTER_S)) return "open";
+  const oldest = await ask(`/ledgers/${root?.history_elder_ledger}`);
+  return seconds(oldest?.closed_at) < expiresAt - DAY_S ? "void" : "open";
+}
+
+/** Send a classic tx signed + fee-paid by the sponsor. */
 async function sendClassicFromSponsor(
   env: Env,
   server: StellarSdk.rpc.Server,
   sponsor: StellarSdk.Keypair,
-  buildOp: () => StellarSdk.xdr.Operation
+  buildOp: () => StellarSdk.xdr.Operation,
+  signed: BeforeSend
 ): Promise<string> {
   const sponsorAcct = await loadSponsorAccount(server, sponsor);
   const tx = new StellarSdk.TransactionBuilder(sponsorAcct, {
@@ -215,6 +265,7 @@ async function sendClassicFromSponsor(
     .setTimeout(60)
     .build();
   tx.sign(sponsor);
+  await signed(signedPayment(tx));
   const resp = await server.sendTransaction(tx);
   if (resp.status === "ERROR") {
     const xdr = resp.errorResult?.toXDR("base64");
@@ -419,7 +470,8 @@ async function runSponsorContractCall(
   env: Env,
   contractId: string,
   method: string,
-  args: StellarSdk.xdr.ScVal[]
+  args: StellarSdk.xdr.ScVal[],
+  signed: BeforeSend
 ): Promise<string> {
   const server = new StellarSdk.rpc.Server(env.RPC_URL);
   const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
@@ -434,6 +486,7 @@ async function runSponsorContractCall(
     args
   );
   prepared.sign(sponsor);
+  await signed(signedPayment(prepared));
 
   const resp = await server.sendTransaction(prepared);
   if (resp.status === "ERROR") {
@@ -456,7 +509,8 @@ async function runSponsorContractCall(
 export async function transferHitzFromSponsor(
   env: Env,
   destinationPublicKey: string,
-  amount: string
+  amount: string,
+  signed: BeforeSend
 ): Promise<string> {
   const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
   const stroops = toStroopsI128(amount);
@@ -467,7 +521,7 @@ export async function transferHitzFromSponsor(
     StellarSdk.xdr.ScVal.scvI128(stroops),
   ];
 
-  return runSponsorContractCall(env, env.HITZ_CONTRACT_ID, "transfer", args);
+  return runSponsorContractCall(env, env.HITZ_CONTRACT_ID, "transfer", args, signed);
 }
 
 /**
@@ -482,23 +536,28 @@ export async function transferHitzFromSponsor(
  *
  * Two-tx separation rationale: Soroban host-function ops can't share a
  * tx with classic ops, so we can't bundle this with the HITZ SAC transfer.
- * Doing them sequentially is fine — each leg is idempotency-tracked
- * separately in the reparation record (txHash for HITZ, xlmTxHash for
- * XLM) so a partial failure doesn't double-pay on retry.
+ * Doing them sequentially is fine: each leg has its own row in the claim
+ * ledger, so a partial failure doesn't double-pay on retry.
  */
 export async function sendXlmFromSponsor(
   env: Env,
   destinationPublicKey: string,
-  amount: string
+  amount: string,
+  signed: BeforeSend
 ): Promise<string> {
   const server = new StellarSdk.rpc.Server(env.RPC_URL);
   const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
-  return sendClassicFromSponsor(env, server, sponsor, () =>
-    StellarSdk.Operation.payment({
-      destination: destinationPublicKey,
-      asset: StellarSdk.Asset.native(),
-      amount,
-    })
+  return sendClassicFromSponsor(
+    env,
+    server,
+    sponsor,
+    () =>
+      StellarSdk.Operation.payment({
+        destination: destinationPublicKey,
+        asset: StellarSdk.Asset.native(),
+        amount,
+      }),
+    signed
   );
 }
 

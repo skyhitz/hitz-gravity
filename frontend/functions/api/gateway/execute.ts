@@ -1,7 +1,7 @@
 // POST /api/gateway/execute
 //
 //   body: { contractId, method, argsXdr: string[] }  (argsXdr[] are base64 ScVal)
-//   cookie: hitz_session JWT
+//   cookie: the email session (_lib/session.ts)
 //   → { hash } on success
 //
 // The custodial-action endpoint. For an email-authenticated user:
@@ -66,7 +66,7 @@ export async function POST(request: Request, env: Env): Promise<Response> {
   try {
     userKp = await deriveKeypair(session.email, env.MASTER_SECRET);
   } catch (err) {
-    return serverError(`key derivation failed: ${err instanceof Error ? err.message : String(err)}`);
+    return serverError("execute", err);
   }
 
   // Only the calls an email account may make, moving only its own funds.
@@ -106,6 +106,6 @@ export async function POST(request: Request, env: Env): Promise<Response> {
     // 400 on user-triggered failures (contract rejection on chain); 500 on
     // infrastructure. We classify by the message prefix we control.
     if (msg.startsWith("tx ")) return json({ error: msg }, { status: 400 });
-    return serverError(msg);
+    return serverError("execute", err);
   }
 }

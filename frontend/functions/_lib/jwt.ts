@@ -8,7 +8,8 @@
 // Security properties:
 // - HS256 (HMAC-SHA-256) with a 32+ char secret — same family jose uses.
 // - Constant-time signature comparison via WebCrypto's HMAC verify.
-// - `exp` checked explicitly after parse; missing exp = invalid.
+// - `exp` checked explicitly after parse; missing exp = invalid. So is a
+//   missing `id`: a session that can't be signed out (session.ts).
 
 import type { Session } from "./types";
 
@@ -87,6 +88,7 @@ export async function verifySession(
     const payload = JSON.parse(decoder.decode(b64urlDecode(payloadB64))) as Session;
     if (typeof payload.exp !== "number") return null;
     if (payload.exp * 1000 < Date.now()) return null;
+    if (typeof payload.id !== "string" || !payload.id) return null;
     return payload;
   } catch {
     return null;

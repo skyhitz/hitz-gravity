@@ -35,6 +35,12 @@ main = "functions/worker.ts"
 compatibility_date = "2025-10-01"
 compatibility_flags = ["nodejs_compat"]
 
+# The Worker answers on skyhitz.io and nowhere else, so that what runs is
+# always the version deployed last: no second address on workers.dev, and no
+# preview URLs for single versions. tests/site-files.test.mjs keeps both off.
+workers_dev = false
+preview_urls = false
+
 # Static assets from the Next.js export. The Worker runs first for /api/*,
 # /mcp (the MCP server for AI agents) and the six pages with a markdown
 # version (MARKDOWN_PAGES in app/lib/site.ts; tests/markdown-negotiation.test.mjs

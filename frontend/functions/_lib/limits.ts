@@ -29,7 +29,20 @@ export const NOTIFY_EMAILS_PER_HOUR = 200;
 /** New email accounts per day unless GATEWAY_MAX_NEW_ACCOUNTS_PER_DAY says otherwise. */
 export const NEW_ACCOUNTS_PER_DAY = 30;
 
-/** Magic-link emails: POST /api/auth/login. Every hit that passes sends one email. */
+/**
+ * The mailbox an address delivers to, as far as its form tells: what follows
+ * a "+" doesn't make another one, and neither do dots at Gmail. For counting
+ * the emails a mailbox is sent, so that nobody gets a hundred of them as
+ * someone+1, someone+2... Accounts go by the address as it was typed.
+ */
+export function mailboxOf(email: string): string {
+  const at = email.lastIndexOf("@");
+  const [local, domain] = [email.slice(0, at), email.slice(at + 1)];
+  const plain = local.split("+")[0] || local;
+  return domain === "gmail.com" || domain === "googlemail.com" ? `${plain.replaceAll(".", "")}@gmail.com` : `${plain}@${domain}`;
+}
+
+/** Magic-link emails: POST /api/auth/login. Every hit that passes sends one email. The digest is the mailbox's. */
 export function loginLimits(ip: string, emailDigest: string): Limit[][] {
   return [
     [
@@ -50,7 +63,7 @@ export function notifyCallerLimits(ip: string): Limit[][] {
 }
 
 /**
- * Claim emails: what one recipient gets, and everyone together. Charged only
+ * Claim emails: what one mailbox gets, and everyone together. Charged only
  * once the transfer has been found on chain, so requests that name no real
  * transfer can't use up a recipient's emails.
  */

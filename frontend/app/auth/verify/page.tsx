@@ -5,36 +5,100 @@
  *
  * The link the user clicked looks like `/auth/verify/?token=...`. On mount
  * we:
- *   1. Read the token from the URL.
- *   2. POST it to /api/auth/verify — the Worker single-consumes it and
- *      sets the session cookie on the response.
- *   3. Redirect to "/" (home) where the session is now live.
- *
- * Three visible states: verifying (spinner), error (retry link), success
- * (briefly flashes before the redirect). We don't show the address during
- * the flash — the user shouldn't need to care, just land home already
- * signed in.
+ *   1. POST the token to /api/auth/verify. In the browser that asked for the
+ *      link, that signs in. In any other one the Worker answers whose account
+ *      it is, and we ask before signing in: the link may be somebody else's.
+ *   2. Take the token out of the URL, so that it stays neither in the address
+ *      bar and the history nor in a screenshot or a shared tab. Not while we
+ *      ask: mail apps open links in a browser of their own, and "Open in
+ *      Safari" then takes the link to the browser that asked for it.
+ *   3. Redirect to "/" (home) where the session is now live. If a legacy
+ *      claim came with the sign-in, we first say what became of it.
  *
  * Static-export note: Next.js compiles this to a plain static HTML page
  * because it's a "use client" leaf route with no data-fetching at render.
  * The token read + fetch all happen in the browser.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { verify } from "../../lib/gateway";
-
-interface RedeemedDisplay {
-  amount: string;
-  txHash: string;
-  xlmAmount?: string;
-  xlmTxHash?: string;
-}
+import { verify, type Claim } from "../../lib/gateway";
+import { SUPPORT_EMAIL } from "../../lib/site";
 
 type State =
   | { kind: "verifying" }
-  | { kind: "success"; redeemed: RedeemedDisplay | null }
+  | { kind: "confirm"; token: string; email: string }
+  | { kind: "success"; claim: Claim | null }
   | { kind: "error"; message: string };
+
+const forgetToken = () => window.history.replaceState(null, "", window.location.pathname);
+
+/** Signs in with the token, or finds out what to ask or to say first. */
+async function signIn(token: string, confirmed: boolean): Promise<State> {
+  const res = await verify(token, confirmed);
+  if (!res.ok || !res.data.confirm) forgetToken();
+  if (!res.ok) return { kind: "error", message: res.error };
+  if (res.data.confirm) return { kind: "confirm", token, email: res.data.email };
+  return { kind: "success", claim: res.data.claim };
+}
+
+const TONES = {
+  green: { color: "var(--green)", background: "rgba(48,209,88,.12)", border: "1px solid rgba(48,209,88,.3)" },
+  red: { color: "var(--red)", background: "rgba(255,69,58,.1)", border: "1px solid rgba(255,69,58,.3)" },
+};
+
+function Badge({ tone, children }: { tone: keyof typeof TONES; children: ReactNode }) {
+  return (
+    <div
+      aria-hidden
+      style={{
+        ...TONES[tone],
+        width: 56,
+        height: 56,
+        borderRadius: 16,
+        fontSize: 28,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        margin: "8px auto 18px",
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+const Title = ({ children }: { children: ReactNode }) => <h2 style={{ margin: "0 0 6px", fontSize: 18, overflowWrap: "anywhere" }}>{children}</h2>;
+const Text = ({ children }: { children: ReactNode }) => <p style={{ margin: "0 0 18px", color: "var(--muted)", fontSize: 13 }}>{children}</p>;
+
+const actionStyle = {
+  display: "inline-block",
+  padding: "10px 18px",
+  borderRadius: 10,
+  background: "var(--accent)",
+  color: "#fff",
+  fontSize: 13,
+  fontWeight: 600,
+  textDecoration: "none",
+};
+
+const Action = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
+  <button type="button" style={{ ...actionStyle, border: 0, cursor: "pointer" }} onClick={onClick}>
+    {children}
+  </button>
+);
+
+const Support = () => (
+  <a href={`mailto:${SUPPORT_EMAIL}`} style={{ color: "var(--accent)" }}>
+    {SUPPORT_EMAIL}
+  </a>
+);
+
+/** Home with a full load, not a client navigation: the app looks for the session as it starts. */
+const goHome = () => window.location.replace("/");
+
+/** "52.177089 HITZ + 10 XLM", or only one of the two. */
+const sum = ({ amount, xlmAmount }: Claim) => [amount && `${amount} HITZ`, xlmAmount && `${xlmAmount} XLM`].filter(Boolean).join(" + ");
 
 export default function VerifyPage() {
   const [state, setState] = useState<State>({ kind: "verifying" });
@@ -47,32 +111,23 @@ export default function VerifyPage() {
     if (firedRef.current) return;
     firedRef.current = true;
 
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get("token");
+    const token = new URLSearchParams(window.location.search).get("token");
     if (!token) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- external-system sync result
-      setState({ kind: "error", message: "Missing sign-in token." });
+      setState({ kind: "error", message: "Open the link in your sign-in email again, or ask for a new one." });
       return;
     }
-
-    verify(token).then((res) => {
-      if (!res.ok) {
-        setState({ kind: "error", message: res.error });
-        return;
-      }
-      const redeemed = res.data.redeemed;
-      setState({ kind: "success", redeemed });
-      // Linger on the claim confirmation so the user actually reads it.
-      // Plain sign-in redirects fast; reparation redemptions get a longer
-      // pause to show the amount + checkmark.
-      setTimeout(
-        () => {
-          window.location.replace("/");
-        },
-        redeemed ? 2200 : 600
-      );
-    });
+    signIn(token, false).then(setState);
   }, []);
+
+  // Home, on its own, once there is nothing left to read. A claim that was
+  // paid stays a little longer; one that wasn't waits for the reader.
+  const leaveAfterMs = state.kind !== "success" ? null : !state.claim ? 600 : state.claim.status === "paid" ? 2200 : null;
+  useEffect(() => {
+    if (leaveAfterMs === null) return;
+    const timer = setTimeout(goHome, leaveAfterMs);
+    return () => clearTimeout(timer);
+  }, [leaveAfterMs]);
 
   return (
     <div
@@ -86,6 +141,7 @@ export default function VerifyPage() {
     >
       <div
         className="fade-in"
+        aria-live="polite"
         style={{
           width: "100%",
           maxWidth: 420,
@@ -127,55 +183,68 @@ export default function VerifyPage() {
           </>
         )}
 
-        {state.kind === "success" && (
+        {state.kind === "confirm" && (
           <>
-            <div
-              style={{
-                width: 56,
-                height: 56,
-                borderRadius: 16,
-                background: "rgba(48,209,88,.12)",
-                border: "1px solid rgba(48,209,88,.3)",
-                color: "var(--green)",
-                fontSize: 28,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                margin: "8px auto 18px",
+            <Title>Sign in as {state.email}?</Title>
+            <Text>
+              This link wasn&apos;t asked for in this browser. Continue only if this is your email address: what you
+              add to the account belongs to whoever owns it.
+            </Text>
+            <Action
+              onClick={() => {
+                const { token } = state;
+                forgetToken();
+                setState({ kind: "verifying" });
+                signIn(token, true).then(setState);
               }}
             >
-              ✓
-            </div>
-            {state.redeemed ? (
+              Yes, sign me in
+            </Action>
+            <p style={{ margin: "14px 0 0", fontSize: 13 }}>
+              <Link href="/" onClick={forgetToken} style={{ color: "var(--muted)" }}>
+                No, take me to HITZ
+              </Link>
+            </p>
+          </>
+        )}
+
+        {state.kind === "success" && (
+          <>
+            <Badge tone="green">✓</Badge>
+            {!state.claim && (
               <>
-                <h2 style={{ margin: "0 0 6px", fontSize: 18 }}>
-                  You claimed{" "}
-                  <span style={{ color: "var(--green)" }}>
-                    {state.redeemed.amount} HITZ
-                  </span>
-                  {state.redeemed.xlmAmount ? (
-                    <>
-                      {" + "}
-                      <span style={{ color: "var(--green)" }}>
-                        {state.redeemed.xlmAmount} XLM
-                      </span>
-                    </>
-                  ) : null}
-                  .
-                </h2>
-                <p style={{ margin: "0 0 4px", color: "var(--muted)", fontSize: 13 }}>
-                  Welcome back to SKYHITZ.
-                </p>
-                <p style={{ margin: 0, color: "var(--muted)", fontSize: 12 }}>
-                  Redirecting you to HITZ…
-                </p>
+                <Title>You&apos;re signed in.</Title>
+                <Text>Redirecting you to HITZ…</Text>
               </>
-            ) : (
+            )}
+            {state.claim?.status === "paid" && (
               <>
-                <h2 style={{ margin: "0 0 6px", fontSize: 18 }}>You&apos;re signed in.</h2>
-                <p style={{ margin: 0, color: "var(--muted)", fontSize: 13 }}>
-                  Redirecting you to HITZ…
-                </p>
+                <Title>
+                  You claimed <span style={{ color: "var(--green)" }}>{sum(state.claim)}</span>.
+                </Title>
+                <Text>Welcome back to SKYHITZ. Redirecting you to HITZ…</Text>
+              </>
+            )}
+            {state.claim?.status === "held" && (
+              <>
+                <Title>You&apos;re signed in. We check your claim first.</Title>
+                <Text>
+                  {sum(state.claim)} is waiting for you. At your email provider we check a claim by hand before we pay
+                  it. Write to <Support /> from this address; once we have checked it, it is paid the next time you
+                  sign in.
+                </Text>
+                <Action onClick={goHome}>Continue to HITZ →</Action>
+              </>
+            )}
+            {state.claim?.status === "later" && (
+              <>
+                <Title>You&apos;re signed in. Your claim isn&apos;t paid yet.</Title>
+                <Text>
+                  {sum(state.claim)} is still yours, but it couldn&apos;t be paid just now. Try again in ten minutes:
+                  choose Disconnect in the menu under your email address, then sign in once more. If that doesn&apos;t
+                  help, write to <Support />.
+                </Text>
+                <Action onClick={goHome}>Continue to HITZ →</Action>
               </>
             )}
           </>
@@ -183,40 +252,10 @@ export default function VerifyPage() {
 
         {state.kind === "error" && (
           <>
-            <div
-              style={{
-                width: 56,
-                height: 56,
-                borderRadius: 16,
-                background: "rgba(255,69,58,.1)",
-                border: "1px solid rgba(255,69,58,.3)",
-                color: "var(--red)",
-                fontSize: 26,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                margin: "8px auto 18px",
-              }}
-            >
-              !
-            </div>
-            <h2 style={{ margin: "0 0 6px", fontSize: 18 }}>Sign-in failed</h2>
-            <p style={{ margin: "0 0 18px", color: "var(--muted)", fontSize: 13 }}>
-              {state.message || "This link may have expired or already been used."}
-            </p>
-            <Link
-              href="/"
-              style={{
-                display: "inline-block",
-                padding: "10px 18px",
-                borderRadius: 10,
-                background: "var(--accent)",
-                color: "#fff",
-                fontSize: 13,
-                fontWeight: 600,
-                textDecoration: "none",
-              }}
-            >
+            <Badge tone="red">!</Badge>
+            <Title>Sign-in failed</Title>
+            <Text>{state.message}</Text>
+            <Link href="/" style={actionStyle}>
               Back to HITZ →
             </Link>
           </>

@@ -118,7 +118,7 @@ curl -sI -H 'Accept: text/markdown' https://skyhitz.io/
 ```bash
 pnpm dev            # next dev on :3000
 pnpm build          # static export → out/, then the pages' markdown into it
-pnpm test           # Logic tests (Node 22.6+): gateway policy, rate limits, reserves, account records, recovery, jobs
+pnpm test           # Logic tests (Node 22.15+): sign-in and claims against the whole Worker, gateway policy, rate limits, reserves, jobs
 ```
 
 ## Deploy
@@ -148,6 +148,10 @@ Single deploy ships the Worker and the static site together. The
 runs first only for `/api/*`, `/mcp` and the six pages with a markdown
 version (via `run_worker_first`); everything else is served straight from
 the assets.
+
+The Worker answers on skyhitz.io only, always with the version deployed last:
+`workers_dev` and `preview_urls` are `false` in `wrangler.toml`, and a test
+keeps them so. To look at a change before it ships, run `npx wrangler dev`.
 
 ## One-time Cloudflare setup
 
@@ -221,10 +225,10 @@ no destination restrictions so the gateway can mail arbitrary recipients
 | Method | Path                       | What it does                                       |
 | ------ | -------------------------- | -------------------------------------------------- |
 | POST   | `/api/auth/login`          | Email a single-use magic-link token                |
-| GET    | `/api/auth/verify`         | Consume token → set session cookie                 |
+| POST   | `/api/auth/verify`         | Use the token → set session cookie, pay a claim if one waits |
 | GET    | `/api/auth/me`             | Current session ( 401 if none )                    |
 | GET    | `/api/auth/session`        | Current session, 200 with nulls if none (the app)  |
-| POST   | `/api/auth/logout`         | Clear session cookie                               |
+| POST   | `/api/auth/logout`         | End the session, every copy of it                  |
 | POST   | `/api/gateway/resolve`     | email → derived Stellar address ( lookup only )    |
 | POST   | `/api/gateway/execute`     | Fee-bumped transfer or vault swap ( session req. ) |
 | POST   | `/api/gateway/notify`      | Mail a claim link for a transfer found on chain    |
@@ -390,7 +394,13 @@ served them alone):
   Stellar RPC or the mailer. The exact limits on what costs money are the
   ones below.
 - **Request bodies** are read through a 256 KB cap, whether or not the
-  request declares its length.
+  request declares its length. JSON is read only from a request that says it
+  is JSON, which another site's page can't send without asking first.
+- **Other sites.** The gateway's own routes (`/api/auth`, `/api/gateway`,
+  `/api/admin`) act for whoever is signed in, so they answer 403 to a request
+  a browser made from any other origin, docs.skyhitz.io included. Programs
+  that call them say nothing about an origin and are let through. The public
+  API stays open to every origin.
 - **Every answer** carries `nosniff`, `X-Frame-Options: DENY`, a
   `default-src 'none'` content security policy, HSTS, and `no-store` unless
   the route set a cache policy of its own.
@@ -400,10 +410,25 @@ served them alone):
   made-up parameter can't get past the cache, and `/mcp` answers at most 10
   messages per request.
 
-Sign-in tokens are minted and redeemed in one place
-(`functions/_lib/magic-token.ts`). `/api/auth/verify` passes KV only a value
-with a token's form (64 lowercase hex characters), because the namespace also
-holds other records.
+**Signing in by email** (`functions/_lib/magic-token.ts`, `session.ts`):
+
+- **A link works once**, for 10 minutes (claim emails: 7 or 30 days). Using it
+  up is a write to D1 that only the first request wins; KV can't promise that.
+- **KV holds the token's SHA-256**, never the token, under a prefix of its own.
+  What a caller sends is checked to be a token and hashed, so it can't name
+  another record in the namespace.
+- **A link signs in without a question only the browser that asked for it.**
+  Anywhere else the page first says whose account it is. Without that, a
+  person could be sent somebody else's link and end up in their account.
+- **Opening a link changes nothing by itself**, so a mail scanner that fetches
+  it can't use it up. The page posts the token and takes it out of the URL.
+  Only while it asks whose account it is does it stay there, so that the link
+  can still be moved to the browser that asked for it.
+- **Sessions** last 30 days and end for every copy of the cookie when their
+  owner signs out (`spent`, in D1). The cookies are `__Host-`, `HttpOnly`,
+  `Secure` and `SameSite=Strict`.
+- **An address is one plain mailbox** (`app/lib/emailAddress.ts`, the same
+  check in the app and the Worker). Errors and logs never contain one.
 
 To report a security problem, see [`SECURITY.md`](../SECURITY.md).
 
@@ -440,17 +465,18 @@ to give nothing away and to bound what anyone can make it spend.
 
   | What | Per caller / email / account | Overall |
   |---|---|---|
-  | Sign-in emails | 5 per 10 min and 30 a day per address; 3 per 10 min and 10 a day per email | 300 an hour |
-  | Claim emails | 10 requests an hour per address; 5 emails a day per recipient | 200 an hour |
+  | Sign-in emails | 5 per 10 min and 30 a day per address; 3 per 10 min and 10 a day per mailbox | 300 an hour |
+  | Claim emails | 10 requests an hour per address; 5 emails a day per mailbox | 200 an hour |
   | Lookups (`resolve`) | 60 per 10 min per address | |
   | Sponsored transactions | 30 attempts an hour and 100 a day per account | 500 sent a day |
   | New email accounts | 5 a day per address | `GATEWAY_MAX_NEW_ACCOUNTS_PER_DAY` (30) |
 
-  The caller's own limits are checked first, and a request they refuse is
-  not counted against the overall ones, so one caller can't use up what
-  everyone shares. The overall totals are charged only for what is really
-  done: a claim email for a transfer found on chain, a transaction that
-  simulated successfully.
+  `name+anything@` counts as the mailbox `name@`, and so does the name with
+  dots in it at Gmail. The caller's own limits are checked first, and a
+  request they refuse is not counted against the overall ones, so one caller
+  can't use up what everyone shares. The overall totals are charged only for
+  what is really done: a claim email for a transfer found on chain, a
+  transaction that simulated successfully.
 
 - **A floor.** Below `GATEWAY_MIN_SPONSOR_XLM` (5) of spendable XLM the
   sponsor stops sponsoring and `execute` answers 503.
@@ -488,9 +514,8 @@ payout across two assets:
 - **XLM** via classic native `Payment(sponsor → user)` (separate tx — Soroban
   + classic ops cannot share a transaction)
 
-The two legs are submitted sequentially with per-leg hash tracking. A
-partial failure (HITZ landed, XLM didn't) is safe: retries skip any leg
-whose hash is already persisted.
+The two legs are submitted one after the other, and each is paid once,
+whatever goes wrong on the way: see "Paid once" below.
 
 ### Campaign totals (v6 — `reparation_program_v6_xlm_49.csv`)
 
@@ -550,10 +575,11 @@ contract admin runs from a wallet (these are NOT in code, do them by hand):
 2. Script behavior:
    - **email present:** POST `{ email, amount, xlmAmount? }` to the admin
      endpoint. Endpoint records a pending reparation in KV (1-year TTL) and
-     sends the magic-link email. Both legs move only when the user clicks
-     the link and `/api/auth/verify` redeems the record (account creation,
-     sponsored and with a zero balance, + HITZ transfer + optional XLM
-     Payment, all inline within the verify request).
+     sends the magic-link email. Both legs move only when the user opens
+     the link and signs in: `/api/auth/verify` redeems the record (account
+     creation, sponsored and with a zero balance, + HITZ transfer + optional
+     XLM Payment, all inline within the verify request). A claim that was
+     paid already is answered with 409, and the script skips it.
    - **email empty:** transfer `new_hitz_amount` HITZ directly from the
      sponsor to `publicKey`, then (if `reparation_xlm_amount > 0`) submit
      a separate native Payment for the XLM amount. Both require the
@@ -587,21 +613,55 @@ contract admin runs from a wallet (these are NOT in code, do them by hand):
    pnpm send:legacy-reparation -- ... --delay-ms 500
    ```
 
-### Idempotency / retry
+### Paid once
 
-- Magic-link tokens are single-use: re-clicking a link that already
-  redeemed is a no-op.
-- Reparation records persist for 1 year. If redemption fails on first
-  click (e.g. transient RPC error), the record stays `pending`/`failed`
-  with whatever per-leg hashes already landed (`txHash` for HITZ,
-  `xlmTxHash` for XLM). The user can retry by logging in again via
-  `/api/auth/login`; verify re-runs redemption and skips any leg whose
-  hash is already persisted, so retries never double-pay.
-- Re-running the script's email branch with the same CSV is safe; the
-  admin endpoint overwrites the pending record with the latest amounts.
+The claim record in KV says what is owed. Whether it was paid is decided in
+D1 (`claim_payouts`, `functions/_lib/claim-ledger.ts`), one row per leg:
+
+- One request at a time pays a leg. A second sign-in at the same moment is
+  told to come back later.
+- The transaction's hash is written down before it is sent. If nobody hears
+  what became of it, the next sign-in looks it up on Horizon first: it pays
+  again only when the transaction failed, or expired without ever landing.
+- A row outlives the claim's record. Re-running the script's email branch
+  with the same CSV is safe: a paid claim is skipped, even if its record in KV
+  is gone, and an unpaid one gets the latest amounts and another email.
 - Re-running the on-chain branch is **not** idempotent (no record to
-  short-circuit on). If the script crashes mid-loop, the standard fix
-  is to remove already-paid rows from the CSV before re-running.
+  short-circuit on). Leave it out with `--skip-onchain`, or remove the rows
+  that were paid from the CSV.
+
+If a payment fails, the record says why (`status: "failed"`, `error`) and the
+next sign-in tries again. A payment nobody heard back from has to run out
+first, so the page tells people to wait ten minutes.
+
+Don't roll the Worker back to a version from before the ledger while claims
+are open: it doesn't ask the ledger and could pay a claim again. Fix forward.
+
+```bash
+npx wrangler d1 execute hitz-data --remote --command "SELECT * FROM claim_payouts ORDER BY updated_at DESC LIMIT 10"
+```
+
+### Claims that wait for a check
+
+Opening a mailbox proves who somebody is only where mailboxes are private and
+never become somebody else's. A public inbox can be read by anyone, a
+company's domain can lapse and be registered by somebody else, a mistyped
+provider name can belong to a stranger, and some providers give an address
+that was deleted, or unused for a year, to the next person who asks. So a
+claim pays itself only at the mail providers listed in
+`functions/_lib/claim-providers.ts`, each with the page where it says what
+becomes of a deleted address. At any other domain the user signs in as usual,
+is told that the claim is checked by hand, and `SUPPORT_EMAIL` gets one email
+a day with who it is, what is owed and the command that releases it:
+
+```bash
+npx wrangler d1 execute hitz-data --remote --command "INSERT INTO claim_releases (address, note) VALUES ('G...', 'how it was checked')"
+```
+
+`address` is the email's account, which the email names. The claim is paid the
+next time its owner signs in. Trust a whole domain by adding it to the list,
+after the two checks its first lines name. The list is public, so don't add a
+domain only because it has claims.
 
 ## Connection modes
 

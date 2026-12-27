@@ -1,13 +1,13 @@
 // POST /api/auth/logout
 //
-// Clears the session cookie. Nothing else to do server-side — sessions are
-// stateless JWTs, so there's no row to delete. The cookie's Max-Age=0
-// tells the browser to drop it immediately.
+// Ends the session: its id is written down as spent, so no copy of the cookie
+// works from then on, and the cookie is cleared from this browser
+// (_lib/session.ts).
 
 import { json } from "../../_lib/http";
-import { clearSessionCookie } from "../../_lib/session";
+import { endSession } from "../../_lib/session";
 import type { Env } from "../../_lib/types";
 
-export async function POST(_request: Request, _env: Env): Promise<Response> {
-  return json({ ok: true }, { headers: { "Set-Cookie": clearSessionCookie() } });
+export async function POST(request: Request, env: Env): Promise<Response> {
+  return json({ ok: true }, { headers: { "Set-Cookie": await endSession(request, env) } });
 }

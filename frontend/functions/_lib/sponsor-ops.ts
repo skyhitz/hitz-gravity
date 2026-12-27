@@ -2,7 +2,7 @@
 //
 //   watchSponsor   the low-funds alert (on spendable XLM), an alert when new
 //                  email accounts or an overall rate limit pile up, and
-//                  pruning of old rate counters;
+//                  pruning of old rate counters and spent ids;
 //   runAdminJob    the next operator job from D1 `admin_jobs` (admin-jobs.ts).
 //
 // Job types:
@@ -18,12 +18,13 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { runNextJob, type JobHandler, type JobOutcome } from "./admin-jobs.ts";
 import { getServerKeys } from "./derive";
-import { sendMail } from "./email";
+import { alertOnce } from "./email";
 import { newAccountsSince } from "./gateway-accounts.ts";
 import { EXECUTE_PER_DAY, LOGIN_EMAILS_PER_HOUR, NEW_ACCOUNTS_PER_DAY, NOTIFY_EMAILS_PER_HOUR } from "./limits.ts";
 import { pruneRateCounters } from "./rate-limit.ts";
 import { RECOVERY_RANGE, planRecovery, runRecovery, type RecoveryConfig } from "./recovery.ts";
 import { maybeAlertLowBalance } from "./reparation";
+import { pruneSpent } from "./spent.ts";
 import { simulateView } from "./stellar";
 import type { Env } from "./types";
 
@@ -43,28 +44,10 @@ function overallLimits(env: Env): [string, number, number, string][] {
   ];
 }
 
-/** One email per kind per day to SUPPORT_EMAIL; failures are logged, never thrown. */
-async function alertOnce(env: Env, kind: string, subject: string, text: string): Promise<void> {
-  if (!env.SUPPORT_EMAIL) return;
-  const key = `alert:${kind}`;
-  if (await env.MAGIC_LINKS.get(key)) return;
-  await env.MAGIC_LINKS.put(key, "1", { expirationTtl: DAY_S });
-  try {
-    await sendMail(env, {
-      to: { email: env.SUPPORT_EMAIL },
-      subject,
-      text,
-      html: `<p>${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>")}</p>`,
-    });
-  } catch (err) {
-    console.error(`[sponsor] alert email failed: ${err instanceof Error ? err.message : String(err)}`);
-    await env.MAGIC_LINKS.delete(key).catch(() => {});
-  }
-}
-
 export async function watchSponsor(env: Env): Promise<Record<string, unknown>> {
   await maybeAlertLowBalance(env);
   await pruneRateCounters(env.DB);
+  await pruneSpent(env.DB);
 
   const now = Math.floor(Date.now() / 1000);
   const created = await newAccountsSince(env.DB, new Date((now - DAY_S) * 1000));

@@ -409,3 +409,12 @@ test("stellar.toml marks the legacy classic HITZ dead and the Soroban token live
   assert.doesNotMatch(legacy, /^image = /m, "the legacy asset must not carry the current HITZ logo");
   assert.match(current, /^status = "live"$/m);
 });
+
+// ─── Where the Worker answers ────────────────────────────────────────────────
+
+test("the Worker has no public address besides the site's", () => {
+  // What runs must be the version deployed last: no workers.dev address, no preview URLs for single versions.
+  const top = read("wrangler.toml").split(/^\[/m)[0]; // these keys count only above the first table
+  assert.match(top, /^workers_dev = false$/m);
+  assert.match(top, /^preview_urls = false$/m);
+});

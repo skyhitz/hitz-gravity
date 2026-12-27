@@ -111,6 +111,8 @@ export interface Env {
 
 /** Session payload carried in the httpOnly cookie (JWT). */
 export interface Session {
+  /** Random, one per sign-in: what signing out ends (_lib/session.ts). */
+  id: string;
   /** Lowercased email. */
   email: string;
   /** Derived Stellar public key (G...). */

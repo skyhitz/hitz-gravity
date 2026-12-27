@@ -14,8 +14,8 @@
 // asset contract opens the account with the sender's XLM. USDC needs the
 // recipient's trustline, which is added the first time they swap into USDC.
 
+import { isValidEmail } from "../../../app/lib/emailAddress";
 import { deriveKeypair } from "../../_lib/derive";
-import { isValidEmail } from "../../_lib/email";
 import { badRequest, clientIp, json, readJson, tooManyRequests } from "../../_lib/http";
 import { resolveLimits } from "../../_lib/limits";
 import { hit } from "../../_lib/rate-limit";

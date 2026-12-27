@@ -181,6 +181,7 @@ async function sendEmail(endpoint, token, email, amountHuman, xlmAmountHuman, dr
   if (!res.ok) {
     return {
       ok: false,
+      paid: res.status === 409,
       error:
         (body && typeof body.error === "string" && body.error) ||
         (body && typeof body.message === "string" && body.message) ||
@@ -359,6 +360,9 @@ async function main() {
             console.log(
               `${prefix} email=${row.email} amount=${row.amountHuman}${xlmTag} -> EMAIL OK${result.dryRun ? " (dry-run)" : ""}`
             );
+          } else if (result.paid) {
+            skipped += 1;
+            console.log(`${prefix} email=${row.email} -> SKIP (${result.error})`);
           } else {
             failed += 1;
             console.error(`${prefix} email=${row.email} -> EMAIL FAIL: ${result.error}`);

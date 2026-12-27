@@ -1,78 +1,72 @@
-// GET /api/auth/verify?token=...
+// POST /api/auth/verify  { token: string, confirm?: boolean }
 //
-// Second leg of the magic-link flow. The token came from the email body
-// and is single-use: we DELETE it from KV the moment we look it up, so
-// replaying a leaked link is impossible. Only a value with a token's form
-// reaches KV at all (_lib/magic-token.ts): the namespace holds other
-// records too, and this endpoint must not be a way to read or remove them.
+// Second leg of the magic-link flow, called by the /auth/verify/ page that
+// the link in the email opens. The token works once (_lib/magic-token.ts).
+//
+// It is a POST that only this site's own page can make (_lib/guard.ts
+// crossSite, applied in worker.ts), so opening a link does nothing by itself:
+// a mail scanner or a preview that fetches the page can't use the token up.
+//
+// In the browser that asked for the link, the first call signs in. In any
+// other one it answers {confirm: true, email} and uses nothing up; the page
+// then asks "Sign in as ...?" and calls again with `confirm` once the person
+// says yes. Otherwise anybody could be signed in, unaware, to an account that
+// isn't theirs, by opening a link somebody else asked for (_lib/session.ts).
 //
 // On success:
 //   - Derive the user's Stellar keypair from email + MASTER_SEED.
-//   - Issue a 30-day session JWT as an HttpOnly cookie.
-//   - If a pending legacy-reparation record exists for this email,
-//     redeem it inline: create the derived account (sponsored, zero
-//     balance) + sponsor → user transfers of the recorded amounts.
-//     Failures here don't fail the login: the record stays around for
-//     retry on next login.
-//   - Return {email, publicKey} (and {redeemed} on success) so the
-//     client can hydrate state and show a claim banner.
+//   - Start a 30-day session (HttpOnly cookie).
+//   - If a legacy-reparation claim is queued for this email, pay it now, or
+//     say why not (_lib/reparation.ts). That never fails the sign-in.
+//   - Return {email, publicKey, claim} so the page can say what happened.
 //
 // Signing in does nothing else on chain. Anyone can sign in with any number
 // of emails, so nothing the sponsor pays for may depend on it alone. An
 // account is created the first time its owner does something that needs one
 // (_lib/stellar.ts).
 //
-// This is called by the /auth/verify/ page in the browser; the page then
-// redirects home. We don't redirect server-side — a 302 would work and
-// the Set-Cookie would still land, but keeping the client in control of
-// navigation lets us show an error state cleanly.
+// The page redirects home by itself. We don't redirect server-side: keeping
+// the client in control of navigation lets it show an error state cleanly.
 
-import { deriveKeypair, getServerKeys } from "../../_lib/derive";
-import { json, unauthorized } from "../../_lib/http";
-import { signSession } from "../../_lib/jwt";
-import { redeemMagicToken } from "../../_lib/magic-token";
-import { redeemPendingReparation, type RedeemResult } from "../../_lib/reparation";
-import { SESSION_TTL_SECONDS, serializeSessionCookie } from "../../_lib/session";
-import type { Env, Session } from "../../_lib/types";
+import { deriveAddress } from "../../_lib/derive";
+import { forLog } from "../../_lib/guard";
+import { json, readJson, unauthorized } from "../../_lib/http";
+import { readToken, useToken } from "../../_lib/magic-token";
+import { redeemPendingReparation, type ClaimResult } from "../../_lib/reparation";
+import { isAskingBrowser, startSession } from "../../_lib/session";
+import type { Env } from "../../_lib/types";
 
-export async function GET(
-  request: Request,
-  env: Env,
-  ctx: ExecutionContext
-): Promise<Response> {
-  const url = new URL(request.url);
-  const token = url.searchParams.get("token");
-  if (!token) return unauthorized("missing token");
+interface Body {
+  token?: string;
+  confirm?: boolean;
+}
 
-  // Single-use: redeeming removes the token, so a double-click can't reuse it.
-  const record = await redeemMagicToken(env.MAGIC_LINKS, token);
-  if (!record) return unauthorized("link expired or already used");
+const DEAD_LINK = "This link has expired or was already used. Ask for a new one.";
 
-  const userKp = await deriveKeypair(record.email, env.MASTER_SECRET);
-  const publicKey = userKp.publicKey();
-  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS;
-  const session: Session = { email: record.email, publicKey, exp };
-  const { jwtSecret } = await getServerKeys(env.MASTER_SECRET);
-  const jwt = await signSession(session, jwtSecret);
+export async function POST(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const body = await readJson<Body>(request);
+  const token = body?.token;
+  const record = await readToken(env.MAGIC_LINKS, token);
+  if (!token || !record) return unauthorized(DEAD_LINK);
 
-  // Inline redemption of pending legacy reparation, if any. This is the
-  // lazy path: we only bootstrap + transfer on first successful click, so
-  // un-claimed rows cost nothing. Failures don't bubble up — the magic
-  // link login itself succeeded, and the reparation record stays for a
-  // retry on the user's next login.
-  let redeemed: RedeemResult | null = null;
+  if (body.confirm !== true && !(await isAskingBrowser(request, record.browser))) {
+    return json({ confirm: true, email: record.email });
+  }
+  if (!(await useToken(env.MAGIC_LINKS, env.DB, token, record))) return unauthorized(DEAD_LINK);
+
+  const publicKey = await deriveAddress(record.email, env.MASTER_SECRET);
+  const cookie = await startSession(env, record.email, publicKey);
+
+  let claim: ClaimResult | null = null;
   try {
-    redeemed = await redeemPendingReparation(env, ctx, record.email, publicKey);
+    const paying = redeemPendingReparation(env, ctx, record.email, publicKey);
+    // Carries on for a while if the person closes the page meanwhile.
+    ctx.waitUntil(paying.catch(() => {}));
+    claim = await paying;
   } catch (err) {
-    // Defensive — redeemPendingReparation already swallows internal errors,
-    // but if anything escapes we still want the login to succeed.
-    console.error(
-      `[verify] unexpected redeem error: ${err instanceof Error ? err.message : String(err)}`
-    );
+    // The sign-in stands whatever happens to the claim: the next one tries again.
+    console.error(`[verify] the claim could not be looked at: ${forLog(err)}`);
   }
 
-  return json(
-    { email: record.email, publicKey, redeemed },
-    { headers: { "Set-Cookie": serializeSessionCookie(jwt) } }
-  );
+  return json({ email: record.email, publicKey, claim }, { headers: { "Set-Cookie": cookie } });
 }
