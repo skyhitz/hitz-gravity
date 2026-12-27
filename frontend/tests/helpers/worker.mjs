@@ -247,7 +247,6 @@ function readable(raw) {
 export async function deploy(vars = {}) {
   const net = network();
   const mails = [];
-  const tasks = [];
   const env = {
     ASSETS: { fetch: async () => new Response("a page") },
     MAGIC_LINKS: fakeKv(),
@@ -273,8 +272,9 @@ export async function deploy(vars = {}) {
   async function send(path, { ip = "203.0.113.7", ...init } = {}) {
     const headers = new Headers(init.headers);
     headers.set("CF-Connecting-IP", ip);
+    const tasks = [];
     const response = await worker.fetch(new Request(`${SITE}${path}`, { ...init, headers }), env, { waitUntil: (p) => tasks.push(p) });
-    await Promise.all(tasks.splice(0));
+    await Promise.all(tasks);
     return response;
   }
 
@@ -316,8 +316,9 @@ export async function deploy(vars = {}) {
     linkFor: (email) => /\/auth\/verify\/\?token=([0-9a-f]{64})/.exec(mails.findLast((m) => m.to === email)?.text ?? "")?.[1],
     /** What is left to run: the cron, as Cloudflare starts it. */
     async cron(cron = "*/5 * * * *") {
+      const tasks = [];
       await worker.scheduled({ cron }, env, { waitUntil: (p) => tasks.push(p) });
-      await Promise.all(tasks.splice(0));
+      await Promise.all(tasks);
     },
   };
 }

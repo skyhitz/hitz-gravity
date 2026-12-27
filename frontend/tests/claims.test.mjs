@@ -10,6 +10,8 @@ import { paysItself } from "../functions/_lib/claim-providers.ts";
 import { testDb } from "./helpers/d1.mjs";
 import { deploy, wait } from "./helpers/worker.mjs";
 
+const { paymentOutcome } = await import("../functions/_lib/stellar.ts");
+
 const ALICE = "alice@gmail.com";
 const OWED = { amount: "52.177089", xlmAmount: "10.5" };
 
@@ -113,6 +115,7 @@ for (const asset of ["HITZ", "XLM"]) {
     const sent = w.net.sent.length;
     assert.equal((await signIn(w)).status, "later", "it could still land");
     assert.equal(w.net.sent.length, sent);
+    assert.match((await record(w)).error, /timed out/, "why it wasn't paid stays on the record");
     wait(240);
     assert.equal((await signIn(w)).status, "paid");
     assert.deepEqual(await received(w), [52.177089, 10.5]);
@@ -130,22 +133,124 @@ for (const asset of ["HITZ", "XLM"]) {
   });
 }
 
+/** Answer some requests differently while `work` runs: `answer` gets the URL and returns a Response, or nothing to let it through. */
+async function intercept(answer, work) {
+  const { fetch } = globalThis;
+  globalThis.fetch = async (input, init) => (await answer(new URL(input.url ?? input))) ?? fetch(input, init);
+  try {
+    return await work();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+}
+
 test("while the network can't say what became of a payment, none is made", async () => {
   const w = await deploy();
   await campaign(w, ALICE);
   w.net.unreported = (t) => t.asset === "HITZ";
-  await quietly(async () => {
-    await signIn(w);
-    wait(3600);
-    const { fetch } = globalThis;
-    globalThis.fetch = (input, init) => (String(input).startsWith("https://horizon.test") ? Promise.resolve(new Response("unavailable", { status: 503 })) : fetch(input, init));
-    const sent = w.net.sent.length;
-    assert.equal((await signIn(w)).status, "later");
-    assert.equal(w.net.sent.length, sent);
-    globalThis.fetch = fetch;
-  });
+  await quietly(() => signIn(w));
+  wait(3600);
+  const sent = w.net.sent.length;
+  let asked = 0;
+  const busy = (url) => (url.pathname.startsWith("/transactions/") && ++asked ? new Response("", { status: 429 }) : null);
+  await quietly(() => intercept(busy, async () => assert.equal((await signIn(w)).status, "later")));
+  assert.deepEqual([asked, w.net.sent.length], [1, sent]);
   assert.equal((await signIn(w)).status, "paid");
   assert.deepEqual(await received(w), [52.177089, 10.5]);
+});
+
+// What paymentOutcome makes of Horizon's answers, for a payment that Horizon doesn't have.
+const EXPIRES_AT = 1_000_000;
+const iso = (seconds) => new Date(seconds * 1000).toISOString();
+/** Horizon's front page when its newest ledger closed `s` seconds after the payment expired. */
+const reached = (s) => ({ "/": [200, { history_latest_ledger_closed_at: iso(EXPIRES_AT + s), history_elder_ledger: 5 }] });
+async function outcome(answers) {
+  const all = { ...reached(3600), "/transactions/ab": [404], "/ledgers/5": [200, { closed_at: iso(1) }], ...answers };
+  const asked = [];
+  const answer = ({ pathname }) => {
+    asked.push(pathname);
+    const [status, body = {}] = all[pathname];
+    return new Response(JSON.stringify(body), { status });
+  };
+  const is = await intercept(answer, () => paymentOutcome({ HORIZON_URL: "https://horizon.test" }, { hash: "ab", expiresAt: EXPIRES_AT }));
+  return { is, asked };
+}
+
+test("a payment that Horizon doesn't have never happened only once Horizon is well past its expiry", async () => {
+  assert.equal((await outcome(reached(120))).is, "open");
+  const sure = await outcome(reached(121));
+  assert.equal(sure.is, "void");
+  assert.deepEqual(sure.asked, ["/", "/transactions/ab", "/ledgers/5"], "how far Horizon has got is asked first");
+  assert.equal((await outcome(reached(-10))).is, "open", "a Horizon that stopped at an old ledger isn't believed, however late it is here");
+});
+
+test("Horizon refusing to answer isn't an answer", async () => {
+  for (const path of ["/", "/transactions/ab", "/ledgers/5"]) {
+    for (const status of [429, 500, 503]) await assert.rejects(outcome({ [path]: [status] }), /Horizon answered/, `${path} ${status}`);
+  }
+});
+
+test("a payment's hash is in the ledger before the network gets it", async () => {
+  const w = await deploy();
+  await campaign(w, ALICE);
+  const known = [];
+  const find = w.env.DB.raw.prepare("SELECT status FROM claim_payouts WHERE tx_hash = ? AND expires_at > 0");
+  w.net.onSend = ({ hash, asset }) => asset && known.push([asset, find.get(hash)?.status]);
+  assert.equal((await signIn(w)).status, "paid");
+  assert.deepEqual(known, [["HITZ", "open"], ["XLM", "open"]]);
+});
+
+// The record in KV is what the operator reads, and all that a version of the Worker from before the ledger knows of.
+test("a claim's record gets each payment before the next one is made", async () => {
+  const w = await deploy();
+  await campaign(w, ALICE);
+  const before = [];
+  w.net.onSend = ({ asset }) => asset === "XLM" && before.push(record(w));
+  w.net.fails = (t) => t.asset === "XLM";
+  await quietly(async () => assert.deepEqual(await signIn(w), { status: "later", xlmAmount: "10.5" }, "only what is still owed"));
+  const [{ hash }] = w.net.paid;
+  assert.equal((await before[0]).txHash, hash);
+  const { status, txHash, xlmTxHash, error } = await record(w);
+  assert.deepEqual([status, txHash, xlmTxHash], ["failed", hash, undefined]);
+  assert.match(error, /failed/);
+});
+
+test("a request that was slow and then fails leaves a claim that was paid meanwhile as it is", async () => {
+  const w = await deploy();
+  await campaign(w, ALICE);
+  w.net.open(await w.addressOf(ALICE));
+  const { put } = w.env.MAGIC_LINKS;
+  const paid = new Promise((resolve) => {
+    w.env.MAGIC_LINKS.put = async (key, value, options) => {
+      await put(key, value, options);
+      if (value.includes('"redeemed"')) resolve();
+    };
+  });
+  let held = 0;
+  const slow = async (url) => (url.pathname.startsWith("/accounts/") && !held++ ? paid.then(() => new Response("", { status: 429 })) : null);
+  const claims = await intercept(slow, () => Promise.all([signIn(w), signIn(w)]));
+  assert.deepEqual(claims.map((c) => c.status), ["paid", "paid"]);
+  assert.deepEqual(await received(w), [52.177089, 10.5]);
+  const { status, txHash, xlmTxHash } = await record(w);
+  assert.deepEqual([status, txHash, xlmTxHash], ["redeemed", claims[0].txHash, claims[0].xlmTxHash]);
+});
+
+test("a claim that was paid is reported as paid even when its record can't be written", async () => {
+  const w = await deploy();
+  await campaign(w, ALICE);
+  const { put } = w.env.MAGIC_LINKS;
+  w.env.MAGIC_LINKS.put = async (key, ...rest) => {
+    if (key.startsWith("reparation:")) throw new Error("KV PUT failed: 429 Too Many Requests");
+    return put(key, ...rest);
+  };
+  await quietly(async () => assert.equal((await signIn(w)).status, "paid"));
+  assert.deepEqual(await received(w), [52.177089, 10.5]);
+});
+
+test("a claim opens its account whatever the day's limit on new accounts", async () => {
+  const w = await deploy({ GATEWAY_MAX_NEW_ACCOUNTS_PER_DAY: "0" });
+  await campaign(w, ALICE);
+  assert.equal((await signIn(w)).status, "paid");
 });
 
 const payment = (hash) => ({ hash, expiresAt: Math.floor(Date.now() / 1000) + 60 });
@@ -242,6 +347,23 @@ test("a claim half paid before the ledger existed gets its other half only", asy
   assert.deepEqual(await received(w), [0, 10.5]);
 });
 
+test("what the ledger has as paid waits for no check", async () => {
+  const w = await deploy();
+  const email = "someone@company.example";
+  await campaign(w, email);
+  const address = await w.addressOf(email);
+  const paidBefore = (leg, hash) => w.env.DB.raw.prepare("INSERT INTO claim_payouts (address, leg, amount, status, tx_hash, updated_at) VALUES (?, ?, '1', 'paid', ?, '')").run(address, leg, hash);
+  paidBefore("hitz", "aa");
+  assert.deepEqual(await signIn(w, email), { status: "held", xlmAmount: "10.5" }, "only what is still owed");
+  const told = () => w.mails.filter((m) => m.to === "operator@example.com" && m.text.includes("claim_releases"));
+  assert.match(told()[0].text, /claim of 10\.5 XLM/);
+
+  paidBefore("xlm", "bb");
+  assert.deepEqual(await signIn(w, email), { status: "paid", ...OWED, txHash: "aa", xlmTxHash: "bb" });
+  assert.equal((await record(w, email)).status, "redeemed");
+  assert.deepEqual([told().length, w.net.sent.length], [1, 0]);
+});
+
 test("a claim at any other mail domain waits until the operator has checked it", async () => {
   const w = await deploy();
   const email = "someone@mailinator.com";
@@ -263,7 +385,8 @@ test("a claim at any other mail domain waits until the operator has checked it",
 
 test("a domain is trusted by its exact name", () => {
   for (const email of [ALICE, "a@hotmail.com", "a@yahoo.co.uk", "a@icloud.com", "a@proton.me"]) assert.equal(paysItself(email), true, email);
-  for (const domain of ["mailinator.com", "getnada.com", "gmail.co", "gmial.com", "mail.gmail.com", "gmail.com.evil.example", "xgmail.com", "outlook.co.uk", "yahoo.hr", "Microsoft:", ""]) {
+  // Public inboxes, misspellings and lookalikes, providers that give addresses out again, and the list's own headings.
+  for (const domain of ["mailinator.com", "getnada.com", "gmail.co", "gmial.com", "mail.gmail.com", "gmail.com.evil.example", "xgmail.com", "outlook.co.uk", "yahoo.hr", "mail.com", "gmx.net", "Google,", "support.google.com/mail/answer/61177:", ""]) {
     assert.equal(paysItself(`a@${domain}`), false, domain);
   }
 });

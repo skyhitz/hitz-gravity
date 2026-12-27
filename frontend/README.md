@@ -421,7 +421,9 @@ served them alone):
   Anywhere else the page first says whose account it is. Without that, a
   person could be sent somebody else's link and end up in their account.
 - **Opening a link changes nothing by itself**, so a mail scanner that fetches
-  it can't use it up. The page takes the token out of the URL and posts it.
+  it can't use it up. The page posts the token and takes it out of the URL.
+  Only while it asks whose account it is does it stay there, so that the link
+  can still be moved to the browser that asked for it.
 - **Sessions** last 30 days and end for every copy of the cookie when their
   owner signs out (`spent`, in D1). The cookies are `__Host-`, `HttpOnly`,
   `Secure` and `SameSite=Strict`.
@@ -629,7 +631,11 @@ D1 (`claim_payouts`, `functions/_lib/claim-ledger.ts`), one row per leg:
   that were paid from the CSV.
 
 If a payment fails, the record says why (`status: "failed"`, `error`) and the
-user can sign in again at any time to have it tried once more.
+next sign-in tries again. A payment nobody heard back from has to run out
+first, so the page tells people to wait ten minutes.
+
+Don't roll the Worker back to a version from before the ledger while claims
+are open: it doesn't ask the ledger and could pay a claim again. Fix forward.
 
 ```bash
 npx wrangler d1 execute hitz-data --remote --command "SELECT * FROM claim_payouts ORDER BY updated_at DESC LIMIT 10"
@@ -638,13 +644,15 @@ npx wrangler d1 execute hitz-data --remote --command "SELECT * FROM claim_payout
 ### Claims that wait for a check
 
 Opening a mailbox proves who somebody is only where mailboxes are private and
-stay with their owner. A public inbox can be read by anyone, a company's
-domain can lapse and be registered by somebody else, and a mistyped provider
-name can belong to a stranger. So a claim pays itself only at the mail
-providers listed in `functions/_lib/claim-providers.ts`. At any other domain
-the user signs in as usual, is told that the claim is checked by hand, and
-`SUPPORT_EMAIL` gets one email a day with who it is, what is owed and the
-command that releases it:
+never become somebody else's. A public inbox can be read by anyone, a
+company's domain can lapse and be registered by somebody else, a mistyped
+provider name can belong to a stranger, and some providers give an address
+that was deleted, or unused for a year, to the next person who asks. So a
+claim pays itself only at the mail providers listed in
+`functions/_lib/claim-providers.ts`, each with the page where it says that it
+doesn't. At any other domain the user signs in as usual, is told that the
+claim is checked by hand, and `SUPPORT_EMAIL` gets one email a day with who it
+is, what is owed and the command that releases it:
 
 ```bash
 npx wrangler d1 execute hitz-data --remote --command "INSERT INTO claim_releases (address, note) VALUES ('G...', 'how it was checked')"
@@ -652,8 +660,8 @@ npx wrangler d1 execute hitz-data --remote --command "INSERT INTO claim_releases
 
 `address` is the email's account, which the email names. The claim is paid the
 next time its owner signs in. Trust a whole domain by adding it to the list,
-after checking its mail servers. The list is public, so don't add a domain
-only because it has claims.
+after the two checks its first lines name. The list is public, so don't add a
+domain only because it has claims.
 
 ## Connection modes
 

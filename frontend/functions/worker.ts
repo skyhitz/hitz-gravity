@@ -32,7 +32,7 @@ import * as terminal from "./api/terminal";
 import { runIngest } from "./_lib/ingest";
 import { runArbBot } from "./_lib/arb-worker";
 import { runAdminJob, watchSponsor } from "./_lib/sponsor-ops";
-import { crossSite, declaresOversizeBody, secured, withinEdgeLimits } from "./_lib/guard";
+import { crossSite, declaresOversizeBody, forLog, secured, withinEdgeLimits } from "./_lib/guard";
 import { clientIp } from "./_lib/http";
 import { servePage } from "./_lib/markdown";
 
@@ -155,7 +155,7 @@ export default {
       return secured(await dispatch(request, env, ctx, url));
     } catch (err) {
       // The cause goes to the Worker's log; the caller gets nothing of its internals.
-      console.error("[worker]", request.method, url.pathname, err instanceof Error ? (err.stack ?? err.message) : String(err));
+      console.error("[worker]", request.method, url.pathname, forLog(err instanceof Error ? (err.stack ?? err) : err));
       return secured(refuse(500, "Something went wrong on our side. Try again shortly.", "internal_error", url.pathname));
     }
   },
@@ -171,7 +171,7 @@ export default {
     const logged = (tag: string, work: Promise<unknown>) =>
       work
         .then((report) => report && console.log(tag, JSON.stringify(report)))
-        .catch((err) => console.error(tag, "failed:", err instanceof Error ? err.message : String(err)));
+        .catch((err) => console.error(tag, "failed:", forLog(err)));
     if (controller.cron === ARB_CRON) {
       ctx.waitUntil(logged("[job]", runAdminJob(env)).then(() => logged("[arb]", runArbBot(env))));
       return;

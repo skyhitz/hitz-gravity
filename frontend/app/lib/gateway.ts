@@ -57,12 +57,12 @@ export function login(email: string) {
   });
 }
 
-/** What became of a legacy-reparation claim at sign-in. Amounts are display units. */
+/** What became of a legacy-reparation claim at sign-in: the whole of it once paid, before that what is still owed. */
 export interface Claim {
   /** "paid" now, "held" until we have checked it, or "later": not this time, the next sign-in tries again. */
   status: "paid" | "held" | "later";
-  amount: string;
-  /** Set only for campaigns with a native-XLM leg alongside HITZ. */
+  /** HITZ and XLM, in display units. Some claims are only HITZ. */
+  amount?: string;
   xlmAmount?: string;
 }
 

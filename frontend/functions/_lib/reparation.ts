@@ -28,13 +28,15 @@
 //
 // Each leg is paid once. That is the claim ledger's job (claim-ledger.ts, in
 // D1), not this record's: KV can't say "only the first one", its reads can be
-// a minute old, and the record may be gone. The record says what is owed.
+// a minute old, and the record may be gone. The record says what is owed, and
+// gets each payment as it is made: the operator reads it there, and so does a
+// version of the Worker from before the ledger, should one ever run again.
 //
 // Notification debouncing:
 //   Low-balance alerts use `alert:low_balance` in MAGIC_LINKS with 24h
 //   TTL — fires at most once per day until the operator tops up.
 
-import { hasPayout, isReleased, payOnce, PayoutPending } from "./claim-ledger.ts";
+import { isReleased, paidLegs, payOnce, PayoutPending } from "./claim-ledger.ts";
 import { paysItself } from "./claim-providers.ts";
 import {
   alertOnce,
@@ -111,7 +113,8 @@ export async function putPendingReparation(
 ): Promise<boolean> {
   const existing = await readReparation(env, email);
   if (existing?.status === "redeemed" || existing?.txHash || existing?.xlmTxHash) return false;
-  if (await hasPayout(env.DB, await deriveAddress(email, env.MASTER_SECRET))) return false;
+  const paid = await paidLegs(env.DB, await deriveAddress(email, env.MASTER_SECRET));
+  if (paid.hitz || paid.xlm) return false;
   const record: ReparationRecord = {
     amount,
     status: "pending",
@@ -145,21 +148,48 @@ async function writeReparation(
   });
 }
 
-/** What became of a claim at sign-in, for /api/auth/verify and its page. Amounts are display units. */
-export interface ClaimResult {
+/** Write the record. A claim doesn't fail over it: what was paid is in the ledger. */
+async function saveReparation(env: Env, email: string, record: ReparationRecord): Promise<void> {
+  await writeReparation(env, email, { ...record, updatedAt: Date.now() }).catch((err) =>
+    console.error(`[reparation] a claim's record was not saved: ${forLog(err)}`)
+  );
+}
+
+/** The record with the payments the ledger knows of, and `redeemed` once none is missing. */
+async function withPayments(env: Env, address: string, record: ReparationRecord): Promise<ReparationRecord> {
+  const paid = await paidLegs(env.DB, address);
+  const txHash = record.txHash ?? paid.hitz;
+  const xlmTxHash = record.xlmTxHash ?? paid.xlm;
+  const complete = txHash && (xlmTxHash || !record.xlmAmount);
+  return { ...record, txHash, xlmTxHash, ...(complete && { status: "redeemed" as const, error: undefined }) };
+}
+
+/** HITZ and XLM of a claim, in display units. */
+interface Sums {
+  amount?: string;
+  xlmAmount?: string;
+}
+
+/** What is still owed on a claim. */
+const unpaid = (record: ReparationRecord): Sums => ({
+  ...(!record.txHash && { amount: record.amount }),
+  ...(record.xlmAmount && !record.xlmTxHash && { xlmAmount: record.xlmAmount }),
+});
+
+/** What became of a claim at sign-in, for /api/auth/verify and its page: the whole sum once paid, before that what is still owed. */
+export interface ClaimResult extends Sums {
   /**
    * "paid": the HITZ (and the XLM, if there is any) is in the account.
    * "held": it waits until the operator has checked it.
    * "later": it couldn't be paid this time; the next sign-in tries again.
    */
   status: "paid" | "held" | "later";
-  amount: string;
-  /** Set only when the campaign included an XLM leg. */
-  xlmAmount?: string;
   /** Set once paid. */
   txHash?: string;
   xlmTxHash?: string;
 }
+
+const paidClaim = ({ amount, xlmAmount, txHash, xlmTxHash }: ReparationRecord): ClaimResult => ({ status: "paid", amount, xlmAmount, txHash, xlmTxHash });
 
 /**
  * Pay the claim queued for `email`, whose owner has just signed in. Safe to
@@ -175,63 +205,66 @@ export async function redeemPendingReparation(
   email: string,
   address: string
 ): Promise<ClaimResult | null> {
-  const record = await readReparation(env, email);
-  if (!record || record.status === "redeemed") return null;
-  const owed = { amount: record.amount, ...(record.xlmAmount && { xlmAmount: record.xlmAmount }) };
-
-  if (!paysItself(email) && !(await isReleased(env.DB, address))) {
-    ctx.waitUntil(tellHeld(env, email, address, owed));
-    return { status: "held", ...owed };
-  }
+  const stored = await readReparation(env, email);
+  if (!stored || stored.status === "redeemed") return null;
 
   try {
-    const server = new StellarSdk.rpc.Server(env.RPC_URL);
-    const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
-    const userKp = await deriveKeypair(email, env.MASTER_SECRET);
+    const record = await withPayments(env, address, stored);
+    if (record.status !== "redeemed") {
+      if (!paysItself(email) && !(await isReleased(env.DB, address))) {
+        const owed = unpaid(record);
+        ctx.waitUntil(tellHeld(env, email, address, owed));
+        return { status: "held", ...owed };
+      }
+      // The account, if it doesn't exist yet: sponsored, zero balance.
+      // Not counted against the daily limit on new accounts: the operator
+      // queued this email. The XLM leg below needs the account to exist.
+      const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
+      const userKp = await deriveKeypair(email, env.MASTER_SECRET);
+      await ensureAccount(env, new StellarSdk.rpc.Server(env.RPC_URL), sponsor, userKp, email, { reason: "reparation", capped: false });
+    }
 
-    // The account, if it doesn't exist yet: sponsored, zero balance.
-    // Not counted against the daily limit on new accounts: the operator
-    // queued this email. The XLM leg below needs the account to exist.
-    await ensureAccount(env, server, sponsor, userKp, email, { reason: "reparation", capped: false });
-
-    // One leg after the other, so a failure is unambiguous. A hash in the
-    // record is a leg that was paid before the ledger existed.
+    // One leg after the other, so a failure is unambiguous.
     const outcome = (payment: Parameters<typeof paymentOutcome>[1]) => paymentOutcome(env, payment);
     const txHash =
       record.txHash ??
       (await payOnce(env.DB, { address, leg: "hitz", amount: record.amount }, { outcome, send: (signed) => transferHitzFromSponsor(env, address, record.amount, signed) }));
     const xlm = record.xlmAmount;
-    const xlmTxHash = xlm
-      ? (record.xlmTxHash ?? (await payOnce(env.DB, { address, leg: "xlm", amount: xlm }, { outcome, send: (signed) => sendXlmFromSponsor(env, address, xlm, signed) })))
-      : undefined;
-
-    await writeReparation(env, email, { ...record, status: "redeemed", txHash, xlmTxHash, error: undefined, updatedAt: Date.now() });
+    let xlmTxHash = record.xlmTxHash;
+    if (xlm && !xlmTxHash) {
+      if (!stored.txHash) await saveReparation(env, email, { ...record, txHash });
+      xlmTxHash = await payOnce(env.DB, { address, leg: "xlm", amount: xlm }, { outcome, send: (signed) => sendXlmFromSponsor(env, address, xlm, signed) });
+    }
+    const redeemed = { ...record, status: "redeemed" as const, txHash, xlmTxHash, error: undefined };
+    await saveReparation(env, email, redeemed);
 
     // In the background: the user doesn't wait for the operator's email.
-    ctx.waitUntil(notifyClaimSuccess(env, { email, publicKey: address, ...owed, txHash, xlmTxHash }));
+    ctx.waitUntil(notifyClaimSuccess(env, { email, publicKey: address, amount: record.amount, xlmAmount: xlm, txHash, xlmTxHash }));
     ctx.waitUntil(maybeAlertLowBalance(env));
 
-    return { status: "paid", ...owed, txHash, xlmTxHash };
+    return paidClaim(redeemed);
   } catch (err) {
+    const error = forLog(err);
     // Another request is paying this claim, or a payment is still on its way: the record is that one's to write.
-    if (!(err instanceof PayoutPending)) {
-      const error = forLog(err);
-      console.error(`[reparation] a claim for ${address} was not paid: ${error}`);
-      await writeReparation(env, email, { ...record, status: "failed", error, updatedAt: Date.now() }).catch(() => {});
-    }
-    return { status: "later", ...owed };
+    const pending = err instanceof PayoutPending;
+    // Another request may also have paid it by now. If the ledger can't say, the record stays as it is.
+    const now = await withPayments(env, address, { ...stored, status: "failed", error }).catch(() => null);
+    if (now && !pending) await saveReparation(env, email, now);
+    if (now?.status === "redeemed") return paidClaim(now);
+    if (!pending) console.error(`[reparation] a claim for ${address} was not paid: ${error}`);
+    return { status: "later", ...unpaid(now ?? stored) };
   }
 }
 
 /** Tell the operator that a claim waits for them, and how to release it. */
-async function tellHeld(env: Env, email: string, address: string, owed: { amount: string; xlmAmount?: string }): Promise<void> {
-  const sum = `${owed.amount} HITZ${owed.xlmAmount ? ` + ${owed.xlmAmount} XLM` : ""}`;
+async function tellHeld(env: Env, email: string, address: string, { amount, xlmAmount }: Sums): Promise<void> {
+  const sum = [amount && `${amount} HITZ`, xlmAmount && `${xlmAmount} XLM`].filter(Boolean).join(" + ");
   await alertOnce(
     env,
     `held-claim:${address}`,
     `[HITZ] A claim waits for your check: ${sum}`,
-    `${email} signed in to collect a legacy claim of ${sum}. It wasn't paid: claims pay themselves only at mail providers where a mailbox surely belongs to one person, and this domain isn't one of them.\n\n` +
-      `Before you release it, make sure the mailbox is private and still its first owner's: not a public or disposable inbox, not the misspelling of a provider's name, not a company domain that lapsed and was registered again.\n\n` +
+    `${email} signed in to collect a legacy claim of ${sum}. It wasn't paid: claims pay themselves only at mail providers known to keep a mailbox for its owner, and this domain isn't one of them.\n\n` +
+      `Before you release it, make sure the mailbox is private and still its first owner's: not a public or disposable inbox, not the misspelling of a provider's name, not a company domain that lapsed and was registered again, not an address that its provider gave to somebody new (GMX, mail.com, web.de and mailbox.org do that with old ones).\n\n` +
       `To release it, run this in frontend/. It is then paid the next time they sign in:\n\n` +
       `npx wrangler d1 execute hitz-data --remote --command "INSERT INTO claim_releases (address, note) VALUES ('${address}', 'how it was checked')"`
   );

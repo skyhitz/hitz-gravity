@@ -5,11 +5,13 @@
  *
  * The link the user clicked looks like `/auth/verify/?token=...`. On mount
  * we:
- *   1. Take the token out of the URL, so that it stays neither in the
- *      address bar and the history nor in a screenshot or a shared tab.
- *   2. POST it to /api/auth/verify. In the browser that asked for the link,
- *      that signs in. In any other one the Worker answers whose account it
- *      is, and we ask before signing in: the link may be somebody else's.
+ *   1. POST the token to /api/auth/verify. In the browser that asked for the
+ *      link, that signs in. In any other one the Worker answers whose account
+ *      it is, and we ask before signing in: the link may be somebody else's.
+ *   2. Take the token out of the URL, so that it stays neither in the address
+ *      bar and the history nor in a screenshot or a shared tab. Not while we
+ *      ask: mail apps open links in a browser of their own, and "Open in
+ *      Safari" then takes the link to the browser that asked for it.
  *   3. Redirect to "/" (home) where the session is now live. If a legacy
  *      claim came with the sign-in, we first say what became of it.
  *
@@ -29,9 +31,12 @@ type State =
   | { kind: "success"; claim: Claim | null }
   | { kind: "error"; message: string };
 
+const forgetToken = () => window.history.replaceState(null, "", window.location.pathname);
+
 /** Signs in with the token, or finds out what to ask or to say first. */
 async function signIn(token: string, confirmed: boolean): Promise<State> {
   const res = await verify(token, confirmed);
+  if (!res.ok || !res.data.confirm) forgetToken();
   if (!res.ok) return { kind: "error", message: res.error };
   if (res.data.confirm) return { kind: "confirm", token, email: res.data.email };
   return { kind: "success", claim: res.data.claim };
@@ -92,8 +97,8 @@ const Support = () => (
 /** Home with a full load, not a client navigation: the app looks for the session as it starts. */
 const goHome = () => window.location.replace("/");
 
-/** "52.177089 HITZ + 10 XLM" */
-const owed = (claim: Claim) => `${claim.amount} HITZ${claim.xlmAmount ? ` + ${claim.xlmAmount} XLM` : ""}`;
+/** "52.177089 HITZ + 10 XLM", or only one of the two. */
+const sum = ({ amount, xlmAmount }: Claim) => [amount && `${amount} HITZ`, xlmAmount && `${xlmAmount} XLM`].filter(Boolean).join(" + ");
 
 export default function VerifyPage() {
   const [state, setState] = useState<State>({ kind: "verifying" });
@@ -107,7 +112,6 @@ export default function VerifyPage() {
     firedRef.current = true;
 
     const token = new URLSearchParams(window.location.search).get("token");
-    window.history.replaceState(null, "", window.location.pathname);
     if (!token) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- external-system sync result
       setState({ kind: "error", message: "Open the link in your sign-in email again, or ask for a new one." });
@@ -189,6 +193,7 @@ export default function VerifyPage() {
             <Action
               onClick={() => {
                 const { token } = state;
+                forgetToken();
                 setState({ kind: "verifying" });
                 signIn(token, true).then(setState);
               }}
@@ -196,7 +201,7 @@ export default function VerifyPage() {
               Yes, sign me in
             </Action>
             <p style={{ margin: "14px 0 0", fontSize: 13 }}>
-              <Link href="/" style={{ color: "var(--muted)" }}>
+              <Link href="/" onClick={forgetToken} style={{ color: "var(--muted)" }}>
                 No, take me to HITZ
               </Link>
             </p>
@@ -215,7 +220,7 @@ export default function VerifyPage() {
             {state.claim?.status === "paid" && (
               <>
                 <Title>
-                  You claimed <span style={{ color: "var(--green)" }}>{owed(state.claim)}</span>.
+                  You claimed <span style={{ color: "var(--green)" }}>{sum(state.claim)}</span>.
                 </Title>
                 <Text>Welcome back to SKYHITZ. Redirecting you to HITZ…</Text>
               </>
@@ -224,7 +229,7 @@ export default function VerifyPage() {
               <>
                 <Title>You&apos;re signed in. We check your claim first.</Title>
                 <Text>
-                  {owed(state.claim)} is waiting for you. At your email provider we check a claim by hand before we pay
+                  {sum(state.claim)} is waiting for you. At your email provider we check a claim by hand before we pay
                   it. Write to <Support /> from this address; once we have checked it, it is paid the next time you
                   sign in.
                 </Text>
@@ -235,8 +240,9 @@ export default function VerifyPage() {
               <>
                 <Title>You&apos;re signed in. Your claim isn&apos;t paid yet.</Title>
                 <Text>
-                  {owed(state.claim)} is still yours, but it couldn&apos;t be paid just now. Sign in again in ten
-                  minutes and it is tried once more. If that doesn&apos;t help, write to <Support />.
+                  {sum(state.claim)} is still yours, but it couldn&apos;t be paid just now. Try again in ten minutes:
+                  choose Disconnect in the menu under your email address, then sign in once more. If that doesn&apos;t
+                  help, write to <Support />.
                 </Text>
                 <Action onClick={goHome}>Continue to HITZ →</Action>
               </>

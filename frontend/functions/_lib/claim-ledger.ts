@@ -118,9 +118,13 @@ export async function payOnce(
   }
 }
 
-/** Whether any leg of this account's claim was paid. */
-export async function hasPayout(db: D1Database, address: string): Promise<boolean> {
-  return (await db.prepare("SELECT 1 AS x FROM claim_payouts WHERE address = ?1 AND status = 'paid'").bind(address).first()) !== null;
+/** The legs of this account's claim that were paid, each with its transaction. */
+export async function paidLegs(db: D1Database, address: string): Promise<Partial<Record<Leg, string>>> {
+  const { results } = await db
+    .prepare("SELECT leg, tx_hash FROM claim_payouts WHERE address = ?1 AND status = 'paid'")
+    .bind(address)
+    .all<{ leg: Leg; tx_hash: string }>();
+  return Object.fromEntries(results.map((row) => [row.leg, row.tx_hash]));
 }
 
 /** Whether the operator has checked this account's claim and released it (`claim_releases`). */

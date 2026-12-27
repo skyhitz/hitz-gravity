@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { Keypair } from "@stellar/stellar-sdk";
 import { signSession, verifySession } from "../functions/_lib/jwt.ts";
 import { deploy, SITE, wait } from "./helpers/worker.mjs";
 
@@ -168,7 +169,7 @@ test("a mailbox gets three links in ten minutes, however its address is written"
 
 test("an address that isn't one plain mailbox is refused", async () => {
   const w = await deploy();
-  const refused = ["x<a@b.com>", "a@b.com,c@d.com", "a@b.com\r\nBcc: c@d.com", '"a b"@c.com', "a@b", "a@b.c", "a@@b.com", "a b@c.com", "a@-b.com", "a@b..com", "@b.com", "a@", "ü@b.com", "a@bücher.de", `${"a".repeat(65)}@b.com`, `a@${"b.".repeat(130)}com`, "a@[127.0.0.1]"];
+  const refused = ["x<a@b.com>", "x<y@b.com", '"x"@b.com', "x,y@b.com", "a@b.com,c@d.com", "a@b.com\r\nBcc: c@d.com", '"a b"@c.com', "a@b", "a@b.c", "a@@b.com", "a b@c.com", "a@-b.com", "a@b..com", "@b.com", "a@", "ü@b.com", "a@bücher.de", `${"a".repeat(65)}@b.com`, `a@${"b.".repeat(130)}com`, "a@[127.0.0.1]"];
   for (const email of refused) {
     for (const [path, body] of [["auth/login", { email }], ["gateway/resolve", { email }], ["gateway/notify", { toEmail: email, hash: "ab".repeat(32) }]]) {
       assert.equal((await w.browser().post(`/api/${path}`, body)).status, 400, `${path} ${email}`);
@@ -196,19 +197,51 @@ test("when the mail can't be sent, no token is left and neither the caller nor t
   assert.ok(!said.includes(ALICE));
 });
 
-test("the cron forgets used tokens and ended sessions once they would have expired", async () => {
+test("an error nobody expected is logged without the address it names", async () => {
+  const w = await deploy();
+  const log = mock.method(console, "error", () => {});
+  const { prepare } = w.env.DB;
+  w.env.DB.prepare = (sql) => {
+    if (sql.includes("rate_counters")) throw new Error(`D1_ERROR: near "${ALICE}"`);
+    return prepare(sql);
+  };
+  const res = await w.browser().post("/api/auth/login", { email: ALICE });
+  await w.cron();
+  log.mock.restore();
+  assert.equal(res.status, 500);
+  const said = log.mock.calls.map((c) => c.arguments.join(" "));
+  for (const tag of [/^\[worker\] POST \/api\/auth\/login Error: D1_ERROR/, /^\[sponsor\] failed: D1_ERROR/]) assert.ok(said.some((line) => tag.test(line)), `${tag}\n${said.join("\n")}`);
+  assert.ok(!said.join("\n").includes(ALICE));
+});
+
+test("the cron forgets used tokens and ended sessions once they would have expired", async (t) => {
   const w = await deploy();
   const browser = w.browser();
   await browser.post("/api/auth/verify", { token: await askFor(w, browser) });
   await browser.post("/api/auth/logout");
-  const { pruneSpent } = await import("../functions/_lib/spent.ts");
+  // The simulated network has no events for the ingestion, the cron's other work.
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
   const left = async (days) => {
-    await pruneSpent(w.env.DB, Date.now() + days * 86_400_000);
+    wait(days * 86_400);
+    await w.cron();
     return w.env.DB.raw.prepare("SELECT id FROM spent").all().map((r) => r.id.split(":")[0]);
   };
   assert.deepEqual((await left(0)).sort(), ["session", "signin"]);
   assert.deepEqual(await left(1), ["session"]);
-  assert.deepEqual(await left(31), []);
+  assert.deepEqual(await left(30), []);
+});
+
+test("a mailbox gets five emails a day about transfers to it, however its address is written", async () => {
+  const w = await deploy();
+  const sender = Keypair.random();
+  const answers = [];
+  for (const [i, email] of ["bob@gmail.com", "b.ob@gmail.com", "bob+1@gmail.com", "bob+2@gmail.com", "bob@googlemail.com", "bo.b@gmail.com"].entries()) {
+    const hash = w.net.transfer(sender, await w.addressOf(email), "1");
+    answers.push((await w.browser({ ip: `203.0.113.${i}` }).post("/api/gateway/notify", { toEmail: email, hash })).status);
+  }
+  assert.deepEqual(answers, [200, 200, 200, 200, 200, 429]);
+  assert.equal(w.mails.length, 5);
 });
 
 test("the site's own origin is the only one a sign-in link leads to", async () => {
