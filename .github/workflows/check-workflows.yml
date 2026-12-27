@@ -12,6 +12,7 @@ on:
       - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
       - "frontend/wrangler.toml"
+      - "tools/wrangler/**"
   push:
     branches: [main]
     paths:
@@ -20,6 +21,7 @@ on:
       - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
       - "frontend/wrangler.toml"
+      - "tools/wrangler/**"
 
 permissions: {}
 

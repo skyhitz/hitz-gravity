@@ -61,10 +61,10 @@ jobs:
       - uses: actions/download-artifact@${SHA} # v8.0.2
         with:
           path: docs/build
-      - run: npm ci --ignore-scripts --prefix .github/wrangler
+      - run: npm ci --ignore-scripts --prefix tools/wrangler
       - env:
           CLOUDFLARE_API_TOKEN: \${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER: .github/wrangler/node_modules/.bin/wrangler
+          WRANGLER: tools/wrangler/node_modules/.bin/wrangler
         run: >-
           $WRANGLER deploy worker.js --no-bundle
           | sed 's/id: .*/id: hidden/'
@@ -84,7 +84,7 @@ const CHECKED = { "good.yml, deploy": fingerprint(deploy), "good.yml, release": 
 /** What the rules say to a workflow in the good one's place. */
 const said = (text) => problems("good.yml", text, CHECKED).join("\n");
 
-const INSTALL = "run: npm ci --ignore-scripts --prefix .github/wrangler\n";
+const INSTALL = "run: npm ci --ignore-scripts --prefix tools/wrangler\n";
 const TOKEN = "CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}";
 
 // What is wrong, the part of the good workflow it takes the place of, the broken part, and what the rules say to it.
@@ -153,12 +153,12 @@ const BROKEN = [
   ["a deploy of any branch", "    if: github.ref == 'refs/heads/main'\n", "", /what the build job made of main/],
   ["a cache from the build", "package-manager-cache: false", "node-version: 22", /takes over no cache/],
   ["an artifact over the checkout", "          path: docs/build\n", "          path: docs\n", /a folder of its own/],
-  ["a package that runs as it is installed", INSTALL, "run: npm ci --prefix .github/wrangler\n", /"npm ci .*": a command that is new/],
+  ["a package that runs as it is installed", INSTALL, "run: npm ci --prefix tools/wrangler\n", /"npm ci .*": a command that is new/],
   ["the same with pnpm", INSTALL, "run: pnpm install --frozen-lockfile --prod\n", /"pnpm install .*": a command that is new/],
   ["packages the deploy doesn't need", INSTALL, "run: npm ci --ignore-scripts --prefix docs\n", /"npm ci .*": a command that is new/],
   ["a package run by its name", INSTALL, "run: npx --yes some-package\n", /"npx .*": a command that is new/],
   ["a build beside the token", "$WRANGLER deploy", "pnpm build && $WRANGLER deploy", /"pnpm build": a command that is new/],
-  ["another wrangler", "WRANGLER: .github", "WRANGLER: docs", /"docs.*": a command that is new/],
+  ["another wrangler", "WRANGLER: tools", "WRANGLER: docs", /"docs.*": a command that is new/],
   ["another use of wrangler", "$WRANGLER deploy", "$WRANGLER versions upload", /versions upload.*": a command that is new/],
   ["a command in a command", INSTALL, 'run: echo "$(some-package)"\n', /plain commands/],
   ["a bundler that holds the token", " --no-bundle\n", "\n", /bundles nothing while it holds the token/],
@@ -182,7 +182,7 @@ for (const [what, part, broken, says] of BROKEN) {
 }
 
 test("what the workflows install comes from the npm registry, by its hash", () => {
-  for (const path of ["wrangler/package-lock.json", "../docs/package-lock.json"]) {
+  for (const path of ["../tools/wrangler/package-lock.json", "../docs/package-lock.json"]) {
     const { "": project, ...packages } = JSON.parse(file(path)).packages;
     for (const [place, { name = place.split("node_modules/").pop(), version, resolved, integrity }] of Object.entries(packages)) {
       assert.equal(resolved, `https://registry.npmjs.org/${name}/-/${name.split("/").pop()}-${version}.tgz`);
@@ -196,10 +196,10 @@ test("what the workflows install comes from the npm registry, by its hash", () =
 });
 
 test("wrangler is installed alone, at one version, and as itself", () => {
-  const { dependencies, ...rest } = JSON.parse(file("wrangler/package.json"));
+  const { dependencies, ...rest } = JSON.parse(file("../tools/wrangler/package.json"));
   assert.match(JSON.stringify(dependencies), /^\{"wrangler":"\d+\.\d+\.\d+"\}$/);
   assert.deepEqual(Object.keys(rest), ["name", "description", "private"]); // no scripts, no overrides
-  for (const [place, entry] of Object.entries(JSON.parse(file("wrangler/package-lock.json")).packages)) assert.ok(!place || !entry.name, `${place} is ${entry.name}`);
+  for (const [place, entry] of Object.entries(JSON.parse(file("../tools/wrangler/package-lock.json")).packages)) assert.ok(!place || !entry.name, `${place} is ${entry.name}`);
 });
 
 test("the Worker's settings name no command", () => {

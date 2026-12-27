@@ -125,7 +125,7 @@ pnpm test           # Logic tests (Node 22.15+): sign-in and claims against the 
 
 Every push to `main` that touches `frontend/`, `WHITEPAPER.md` (the build
 writes it into the site as `/whitepaper.md`) or the wrangler pinned in
-[`.github/wrangler`](../.github/wrangler) deploys itself.
+[`tools/wrangler`](../tools/wrangler) deploys itself.
 `.github/workflows/deploy-frontend.yml` runs the tests and builds the site in
 one job. Another one bundles the Worker, applies pending D1 migrations and
 runs `wrangler deploy`. Only that job gets the Cloudflare token: the bundling
