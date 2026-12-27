@@ -1,0 +1,38 @@
+# Checks the workflows against the rules in .github/workflow-rules.mjs, and what
+# they install and deploy with, on every pull request and push to main that
+# changes one of these files.
+
+name: Check workflows
+
+on:
+  pull_request:
+    paths:
+      - ".github/**"
+      - "docs/package-lock.json"
+      - "frontend/package.json"
+      - "frontend/pnpm-lock.yaml"
+      - "frontend/wrangler.toml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/**"
+      - "docs/package-lock.json"
+      - "frontend/package.json"
+      - "frontend/pnpm-lock.yaml"
+      - "frontend/wrangler.toml"
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check
+        run: node --test .github/workflows.test.mjs

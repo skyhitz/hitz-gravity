@@ -29,14 +29,16 @@ Alejo merging a pull request is the approval for everything that merge deploys a
 ## How a change ships
 
 1. Work on a branch, never on main.
-2. Run the checks for what changed. Only the contracts are also checked on the pull request; a
-   frontend or docs failure missed here lands on main.
+2. Run the checks for what changed. Only the contracts and the workflows are also checked on the
+   pull request; a frontend or docs failure missed here lands on main.
    - Contracts: `cargo test --workspace`.
    - `frontend/`: `pnpm test`, `pnpm lint` and `pnpm build` there.
    - `docs/`, or markdown that docs.skyhitz.io publishes (`PAGES` in `docs/scripts/sync.mjs`):
      `npm run build` in `docs/`, which fails on broken links and anchors.
    - `WHITEPAPER.md` is on both sites: run both builds.
+   - `.github/`: `node --test .github/workflows.test.mjs`.
 3. When the job is done, open a pull request into main, every time. Never push to main directly.
 4. Merging into main deploys. skyhitz.io: when `frontend/` or `WHITEPAPER.md` changed, pending D1
    migrations first (`.github/workflows/deploy-frontend.yml`). docs.skyhitz.io: when `docs/` or a
-   markdown file it publishes changed (`.github/workflows/deploy-docs.yml`).
+   markdown file it publishes changed (`.github/workflows/deploy-docs.yml`). Each also when its
+   workflow file changed, and both when `.github/wrangler/` did.

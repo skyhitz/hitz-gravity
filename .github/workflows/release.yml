@@ -4,9 +4,9 @@
 # once validated, a "Source code" link appears on the contract page at
 # https://stellar.expert/explorer/public/contract/<CONTRACT_ID>.
 #
-# Triggered by pushing a tag matching v* (e.g. `git tag v1.0.0 &&
-# git push origin v1.0.0`). The workflow signs the release with the
-# default GITHUB_TOKEN — no extra secrets needed.
+# Triggered by pushing a version tag, v1.2.3 (`git tag v1.2.3 &&
+# git push origin v1.2.3`). The workflow signs the release with the
+# default GITHUB_TOKEN, no extra secrets needed.
 #
 # Reference: https://github.com/stellar-expert/soroban-build-workflow
 
@@ -15,17 +15,18 @@ name: Build and Release
 on:
   push:
     tags:
-      - "v*"
-  # Allow manual dispatch for re-running a release if validation needs a
-  # rebuild without bumping the tag.
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  # To build a release again without a new tag: delete it on GitHub, then run
+  # the workflow on its tag ("Use workflow from", Tags).
   workflow_dispatch:
-    inputs:
-      release_version:
-        description: "Release version tag (e.g. v1.0.0)"
-        required: true
+
+permissions: {}
 
 jobs:
   release-gravity-token:
+    # Only a version tag, under its own name. Every release also makes a tag of
+    # its own, v1.2.3_contracts_..., which isn't one.
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '_')
     # The reusable workflow needs:
     #   contents: write   → create the GitHub Release and upload WASM
     #   id-token: write   → mint an OIDC token for build provenance/attestation
@@ -35,11 +36,15 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    # Pinned to v25.1.0 (matches stellar-cli 25.1.0 the workflow installs).
-    # Avoid @main — its inputs are unstable and have shipped regressions.
-    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@v25.1.0
+    # Pinned to the commit of v25.1.0 (matches stellar-cli 25.1.0 the workflow
+    # installs): it gets the permissions above, and a tag can be moved.
+    # The pin holds for that file, not for the four actions it calls by tag
+    # (checkout, setup-node, stellar-cli, attest-build-provenance): only its
+    # authors can change that.
+    # Avoid @main: its inputs are unstable and have shipped regressions.
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@e43b241f114bcf02151c30d61088506c6ad3ae0b # v25.1.0
     with:
-      release_name: ${{ github.event.inputs.release_version || github.ref_name }}
+      release_name: ${{ github.ref_name }}
       release_description: "HITZ Gravity Token — Soroban SEP-41 contract release"
       # Plain string, NOT a JSON array. The reusable workflow does
       # `WORK_DIR="$WORK_DIR/${{ inputs.relative_path }}"` with no parsing,
