@@ -26,7 +26,7 @@
 #                          with Account, D1, Edit added for the migrations
 #   CLOUDFLARE_ACCOUNT_ID  the account that owns the hitz-gravity Worker
 #
-# wrangler is pinned in .github/wrangler, with everything it brings, so a new
+# wrangler is pinned in tools/wrangler, with everything it brings, so a new
 # release can't change a deploy unannounced; bump it there, on purpose.
 #
 # Deploys run one at a time and in order: a newer push waits for the one in
@@ -42,7 +42,7 @@ on:
       - "frontend/**"
       - "WHITEPAPER.md"
       - ".github/workflows/deploy-frontend.yml"
-      - ".github/wrangler/**"
+      - "tools/wrangler/**"
   workflow_dispatch:
 
 permissions: {}
@@ -111,7 +111,7 @@ jobs:
         shell: bash # by name, so that a step also fails when a command before a | does
         working-directory: frontend
     env:
-      WRANGLER: ../.github/wrangler/node_modules/.bin/wrangler
+      WRANGLER: ../tools/wrangler/node_modules/.bin/wrangler
       WRANGLER_SEND_METRICS: "false"
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
     steps:
@@ -152,7 +152,7 @@ jobs:
         run: |
           corepack enable
           pnpm install --frozen-lockfile --prod --ignore-scripts
-          npm ci --ignore-scripts --prefix ../.github/wrangler
+          npm ci --ignore-scripts --prefix ../tools/wrangler
 
       - name: Bundle the Worker
         run: $WRANGLER deploy --dry-run --outdir ../worker

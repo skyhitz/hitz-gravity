@@ -19,8 +19,9 @@ updates:
       # it moves with them, by hand.
       - dependency-name: "stellar-expert/soroban-build-workflow*"
 
+  # Not in .github/: there GitHub takes no pull request from Dependabot but for actions.
   - package-ecosystem: npm
-    directory: /.github/wrangler
+    directory: /tools/wrangler
     schedule:
       interval: monthly
     cooldown:

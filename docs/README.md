@@ -61,7 +61,7 @@ The site is the Cloudflare Pages project `skyhitz-docs` (direct upload),
 with the custom domain docs.skyhitz.io.
 
 It deploys itself: every push to `main` that changes `docs/`, a published
-file or the wrangler pinned in [`.github/wrangler`](../.github/wrangler) runs
+file or the wrangler pinned in [`tools/wrangler`](../tools/wrangler) runs
 [`deploy-docs.yml`](../.github/workflows/deploy-docs.yml), which builds the
 site and deploys it to the production branch. The workflow can
 also be run by hand from the Actions tab. It reads `CLOUDFLARE_API_TOKEN` and

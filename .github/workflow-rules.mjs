@@ -37,8 +37,8 @@ const USES = {
  * refused until its new fingerprint is here.
  */
 const CHECKED = {
-  "deploy-docs.yml, deploy": "355e371d4ea22bca6204ee40e7df575c47c0ceebff2b7cacad4cfdaae24b048f",
-  "deploy-frontend.yml, deploy": "407b841863753e7b5e92be915db77a73ed7fe402004c1447f188d9a7b9456ed5",
+  "deploy-docs.yml, deploy": "cd926e1c119a9f05edb5268caa546bc0c8527a2a6d02459df58e0c23e6ae9bc1",
+  "deploy-frontend.yml, deploy": "e6a8141f900c7fc3d8899efa62e70ee2476a1331d98d5c299b7658c308f0418f",
   "monthly-report.yml, report": "86d77a7a11cceed941ba1cc9f9299040fdbf4e66f0ab2ca399f99efaff1b4933",
   "publish-mcp.yml, publish": "7c840d40ea49588cb37e651f1b5da7f7737d407951638d8cc131299a54379ecb",
   "release-sovereign-vault.yml, release-sovereign-vault": "1f042c6f25b5ab3a4b6d3a3aa47b9aadf9149d48e8196577096337b835394ea3",
@@ -47,8 +47,8 @@ const CHECKED = {
 
 /** What a job that holds a secret may run: every command there starts like one of these. */
 const DEPLOY_COMMANDS = [
-  /^(\.\.\/)?\.github\/wrangler\/node_modules\/\.bin\/wrangler (deploy|pages deploy|d1 migrations apply) /,
-  /^npm ci --ignore-scripts --prefix (\.\.\/)?\.github\/wrangler$/,
+  /^(\.\.\/)?tools\/wrangler\/node_modules\/\.bin\/wrangler (deploy|pages deploy|d1 migrations apply) /,
+  /^npm ci --ignore-scripts --prefix (\.\.\/)?tools\/wrangler$/,
   /^pnpm install --frozen-lockfile --prod --ignore-scripts$/,
   /^corepack enable$/,
   /^(\[|test|echo|sed) /,
