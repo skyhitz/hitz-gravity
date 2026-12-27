@@ -146,12 +146,13 @@ jobs:
       - name: The pages are all there
         run: test -s out/index.html && test -s out/_headers && test -s out/.well-known/security.txt
 
-      # wrangler, and the packages the Worker imports. None of them runs a script of its own.
+      # The packages the Worker imports, none of which runs a script of its own.
+      # wrangler comes last, so that nothing of theirs can take its place.
       - name: Install
         run: |
-          npm ci --ignore-scripts --prefix ../.github/wrangler
           corepack enable
           pnpm install --frozen-lockfile --prod --ignore-scripts
+          npm ci --ignore-scripts --prefix ../.github/wrangler
 
       - name: Bundle the Worker
         run: $WRANGLER deploy --dry-run --outdir ../worker
@@ -168,6 +169,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: >-
-          $WRANGLER deploy ../worker/worker.js --config wrangler.toml --no-bundle
-          --message "GitHub Actions, ${GITHUB_REF_NAME} ${GITHUB_SHA::7}"
+          $WRANGLER deploy ../worker/worker.js --config wrangler.toml
+          --message "GitHub Actions, ${GITHUB_REF_NAME} ${GITHUB_SHA::7}" --no-bundle
           | sed -uE 's/(Version ID: ).*/\1see the Cloudflare dashboard/'

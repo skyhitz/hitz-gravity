@@ -128,9 +128,10 @@ writes it into the site as `/whitepaper.md`) or the wrangler pinned in
 [`.github/wrangler`](../.github/wrangler) deploys itself.
 `.github/workflows/deploy-frontend.yml` runs the tests and builds the site in
 one job. Another one bundles the Worker, applies pending D1 migrations and
-runs `wrangler deploy`. Only its last two steps get the Cloudflare token, and
-no package but wrangler runs in it. Start the workflow by hand from the
-Actions tab ("Deploy frontend", Run workflow) to redeploy `main`. It needs
+runs `wrangler deploy`. Only that job gets the Cloudflare token: the bundling
+does without it, and no package but wrangler runs there. Start the workflow by
+hand from the Actions tab ("Deploy frontend", Run workflow) to redeploy
+`main`. It needs
 two secrets in the repository's "Cloudflare" environment: `CLOUDFLARE_API_TOKEN`, a token from the "Edit
 Cloudflare Workers" template with Account, D1, Edit added, and
 `CLOUDFLARE_ACCOUNT_ID`.
