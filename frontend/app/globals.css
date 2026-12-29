@@ -134,6 +134,12 @@ input { color: var(--foreground); }
   50%      { opacity: 1; }
 }
 
+/* The sign-in sheet: up from the bottom edge on a phone, a card above that. */
+.sheet { animation: sheetUp 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes sheetUp { from { transform: translateY(100%); } }
+@media (min-width: 640px) { .sheet { animation: fadeUp 0.18s ease-out both; } }
+@media (prefers-reduced-motion: reduce) { .sheet { animation: none; } }
+
 .animate-fade-in { animation: fadeUp 0.28s ease-out both; }
 .fade-in         { animation: fadeUp 0.28s ease-out both; }
 .pulse-dot       { animation: pulse-dot 2.4s ease-in-out infinite; }

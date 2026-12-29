@@ -9,10 +9,8 @@
  *
  * Connected state: a pill showing either the wallet address (G...) or the
  * email label. Clicking opens a dropdown with copy / switch / disconnect.
- * "Switch" is contextual:
- *   - wallet mode → opens SWK auth modal to pick a different wallet
- *   - email mode  → opens ConnectModal so the user can send a link to a
- *                   different email (or swap to a wallet)
+ * "Switch" opens the same <ConnectModal>; the account in use stays connected
+ * until another one is.
  */
 
 import { useState, useRef, useEffect } from "react";

@@ -24,6 +24,7 @@ app/                      Next.js App Router — all routes static ( output: "ex
 app/(app)/                The app pages ( /, /sign, /terminal, /ecosystem ): wallet + protocol providers
 app/(app)/(tabs)/         The app's tabs, one page each ( / and /trade, /vault, /monitor, /admin ): one shared shell
 public/_headers           Response headers for the static pages and files
+public/wallets/           The wallets' logos, for the sign-in sheet
 functions/worker.ts       Worker entrypoint — routes /api/* and /mcp
 functions/api/            Handlers (plain async (req, env) => Response)
 functions/_lib/           Shared helpers (email, derive, jwt, stellar, …)
@@ -53,7 +54,8 @@ imports it for values at the top of a module: `app/lib/sdk.ts` exports
 `holders.ts`) await it inside the functions that use it, so a page hydrates
 first and the SDK arrives as its own chunk. Types come from
 `import type * as StellarSdk`. The wallet kit is fetched when there is a
-wallet session to restore or the visitor asks to connect. The tabs are
+wallet session to restore or the visitor asks to connect; WalletConnect too,
+on a phone only (see "Connection modes" below). The tabs are
 pages (`app/(app)/(tabs)/`): the home page and `/trade` are the Trade tab,
 and `/vault`, `/monitor` and `/admin` are fetched when first opened, or when
 the pointer reaches their link (`app/components/AppShell.tsx`).
@@ -80,12 +82,12 @@ contents beside the text.
 
 **Response headers.** `public/_headers` gives every static page a content
 security policy (no framing, no eval, scripts from this site only,
-connections to this site's API and the Stellar RPC only), HSTS and the usual
-hardening headers, and lets browsers keep the hashed files under
+connections to this site's API, the Stellar RPC and WalletConnect's relay
+only), HSTS and the usual hardening headers, and lets browsers keep the hashed files under
 `/_next/static/` for a year. The Worker sets its own headers on `/api/*` and
 `/mcp` (`functions/_lib/guard.ts`). A new endpoint the browser calls has to
-be added to `connect-src`; `tests/site-files.test.mjs` fails if the RPC URL
-in the code isn't there. The home page also sends `Link` headers (RFC 8288)
+be added to `connect-src`; `tests/site-files.test.mjs` fails if the RPC's or
+the relay's URL in the code isn't there. The home page also sends `Link` headers (RFC 8288)
 that point agents to the API catalog, the OpenAPI description, `/integrate/`
 and `llms.txt`; the same tests fail if one of them leads to something the
 site doesn't serve. Markdown files (`auth.md` and the pages' markdown) go
@@ -682,6 +684,56 @@ The UI supports two interchangeable connection types:
 `callContract(contractId, method, args)` in `WalletContext` routes
 transparently to whichever mode is active. Components don't branch on
 connection type — they just call it.
+
+### The sign-in sheet and its wallets
+
+`app/components/ConnectModal.tsx` is the one way in: an email field, then a
+row per wallet. The kit's own wallet window isn't used, because it can't open
+a phone app. `app/lib/wallets.ts` lists the wallets, every one the kit
+supports without extra set-up, and orders them for the visitor's browser:
+those that work there first, the others under "More wallets" with a link to
+their site.
+
+| Wallet | On a computer | In a phone's browser |
+| --- | --- | --- |
+| Varial (formerly Freighter), LOBSTR | Their extension | Their app, through WalletConnect |
+| GHOSTSIG, Albedo, xBull | A window of their own | The same |
+| The others | Their extension | Only in the wallet's own browser |
+
+After a kit update, `tests/wallets.test.mjs` fails if a wallet came, went or
+changed its name. A new one needs a line in `wallets.ts` and a logo in
+`public/wallets/`.
+
+A signature can wait outside the page, in an app or another window.
+`app/lib/wallet-request.ts` keeps what is waiting, and
+`app/components/WalletNotice.tsx` shows it with a button that opens the
+wallet: Safari opens a window only straight from a tap, and by the time a
+swap is prepared the tap is over. A transaction stays valid for 5 minutes, so
+there is time to switch apps (`SIGNING_WINDOW_S` in `app/lib/stellar.ts`).
+
+### Phone apps (WalletConnect)
+
+`app/lib/wallet-app.ts` opens Varial and LOBSTR from a phone's browser. A link
+opens the app on the request, and the answer comes back through
+WalletConnect's relay, encrypted end to end. The page picks it up when the
+visitor returns, even if the phone cut its connection or dropped the page
+meanwhile. A connection lasts 7 days.
+
+The relay only takes a site with a Project ID. To set it up:
+
+1. Create a project at [dashboard.walletconnect.com](https://dashboard.walletconnect.com/).
+2. Allow the domain `skyhitz.io` there (Configurations → Domains). The ID is
+   public, and this is what keeps other sites from using it.
+3. Put the ID in `PROJECT_ID` in `app/lib/wallet-app.ts`.
+
+While `PROJECT_ID` is empty the two apps aren't offered, and a phone shows
+the wallets that work without them.
+
+WalletConnect's library has a licence of its own, not an open-source one: free
+up to 500 monthly active users and 2.5 million requests a month, a commercial
+licence above that. It asks for this notice, and for a copy of the licence
+([`public/licenses/walletconnect.txt`](public/licenses/walletconnect.txt)):
+Portions © 2025 Reown, Inc. All Rights Reserved.
 
 ### Soroban TTL — transparent state restoration
 

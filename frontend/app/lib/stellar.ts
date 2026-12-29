@@ -188,7 +188,15 @@ export async function getPendingUpgrade(contractId: string = CONTRACT_ID): Promi
   return { wasmHash: toHex(native.wasm_hash), eta: Number(native.eta) };
 }
 
-// ─── Write calls (require Freighter signing) ──────────
+// ─── Write calls (signed by the wallet) ───────────────
+
+/**
+ * How long a transaction stays valid after it is built, in seconds. Its owner
+ * may have to open an app, unlock it, read and approve, then come back here to
+ * send it. The API builds its transactions with the same limit
+ * (DEFAULT_VALID_FOR_S).
+ */
+export const SIGNING_WINDOW_S = 300;
 
 export interface TxResult {
   success: boolean;
@@ -226,7 +234,7 @@ export async function restoreArchivedState(
   })
     .setSorobanData(preamble.transactionData.build())
     .addOperation(sdk.Operation.restoreFootprint({}))
-    .setTimeout(60)
+    .setTimeout(SIGNING_WINDOW_S)
     .build();
   const sim = await server.simulateTransaction(draft);
   if (sdk.rpc.Api.isSimulationError(sim)) {
@@ -292,7 +300,7 @@ async function buildAndSend(
         networkPassphrase: NETWORK_PASSPHRASE,
       })
         .addOperation(contract.call(method, ...args))
-        .setTimeout(60)
+        .setTimeout(SIGNING_WINDOW_S)
         .build();
       const sim = await server.simulateTransaction(tx);
       return { tx, sim };
