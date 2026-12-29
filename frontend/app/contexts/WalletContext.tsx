@@ -301,6 +301,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       const { signal } = (attempt.current = new AbortController());
       try {
         const kit = kitReady ?? (await attachKit());
+        // Tapped again, or another wallet, while the kit was downloading: only the last one is asked.
+        if (signal.aborted) return false;
         const address = await answer(kit, signal);
         if (signal.aborted) return false;
         // Both change together, and only now: until this wallet has answered,
