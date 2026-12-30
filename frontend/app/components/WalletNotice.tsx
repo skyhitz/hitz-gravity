@@ -1,18 +1,21 @@
 "use client";
 
 /**
- * WalletNotice: a signature is waiting in a wallet outside this page, in its
- * phone app or a window of its own. Says so, opens the wallet, and lets the
- * visitor give up. The WalletProvider mounts it once, whatever asked for the
- * signature (lib/wallet-request.ts).
+ * WalletNotice: a signature is waiting in the visitor's wallet. Says so, opens
+ * the wallet when that takes a tap, and lets the visitor give up. The
+ * WalletProvider mounts it once, whatever asked for the signature
+ * (lib/wallet-request.ts).
  */
 
 import { useSyncExternalStore } from "react";
-import { currentRequest, watchRequest, type WalletRequest } from "../lib/wallet-request";
+import { currentRequest, isUp, watchRequest, type WalletRequest } from "../lib/wallet-request";
 
 export function useWalletRequest(kind: WalletRequest["kind"]): WalletRequest | null {
-  const request = useSyncExternalStore(watchRequest, currentRequest, () => null);
-  return request?.kind === kind ? request : null;
+  return useSyncExternalStore(
+    watchRequest,
+    () => currentRequest(kind),
+    () => null
+  );
 }
 
 export default function WalletNotice() {
@@ -21,13 +24,13 @@ export default function WalletNotice() {
   return (
     <div
       role="status"
-      className="fixed inset-x-3 bottom-3 z-60 mx-auto flex max-w-md items-center gap-2 rounded-2xl border border-border bg-card p-3 pl-4 shadow-2xl animate-fade-in"
+      className="fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-60 mx-auto flex max-w-md items-center gap-2 rounded-2xl border border-border bg-card p-3 pl-4 shadow-2xl animate-fade-in"
     >
-      <p className="min-w-0 flex-1 text-sm">Approve in {request.wallet}</p>
+      <p className="min-w-0 flex-1 text-sm">{isUp(request) ? `Approve in ${request.wallet}` : `Contacting ${request.wallet}…`}</p>
       <button type="button" className="btn ghost btn-sm w-auto!" onClick={request.cancel}>
         Cancel
       </button>
-      <OpenWallet wallet={request.wallet} open={request.open} className="btn primary btn-sm w-auto!" />
+      {!request.extension && <OpenWallet wallet={request.wallet} open={request.open} className="btn primary btn-sm w-auto!" />}
     </div>
   );
 }

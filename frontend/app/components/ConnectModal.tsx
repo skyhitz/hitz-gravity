@@ -9,22 +9,23 @@
  *
  * Email comes first: it is the way in for most people, who have no wallet. On
  * a phone the sheet rises from the bottom, in reach of a thumb, and both ways
- * in fit on it without scrolling.
+ * in fit on it without scrolling. On a computer its top edge stays put, so no
+ * row moves away from under the pointer when the kit finds a wallet.
  *
  * The kit's own wallet window isn't used: it can't open a phone app.
  *
- * The parent (WalletButton, or the Vault tab's not-connected card) controls
- * visibility. The sheet closes itself once a wallet is connected. Closing it
- * earlier doesn't stop a wallet that was asked already: approving still
- * connects.
+ * Whoever opens it (WalletButton, the Vault tab's not-connected card, the
+ * swap) controls visibility. The sheet closes itself once a wallet is
+ * connected. Closing it earlier calls off a wallet that isn't up yet, but not
+ * one that is: approving there still connects.
  */
 
-import { useEffect, useState, type FormEvent } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useWallet } from "../contexts/WalletContext";
 import { canOpenApps } from "../lib/wallet-app";
-import { whyNot } from "../lib/wallet-request";
+import { currentRequest, isUp, whyNot } from "../lib/wallet-request";
 import { isPhone, recentWallets, walletRows, type Wallet, type WalletRow } from "../lib/wallets";
+import Dialog from "./Dialog";
 import { OpenWallet, useWalletRequest } from "./WalletNotice";
 
 interface Props {
@@ -41,46 +42,46 @@ export default function ConnectModal({ onClose }: Props) {
   const [step, setStep] = useState<Step>({ at: "choose" });
   // Which wallets are in this browser. The rows are up before that is known.
   const [found, setFound] = useState<ReadonlySet<string> | null>(null);
+  // Calls off the wallet that was chosen last.
+  const attempt = useRef<AbortController | null>(null);
 
   useEffect(() => {
     prepareWallets().then(setFound, () => { /* offline: choosing a wallet tries again */ });
   }, [prepareWallets]);
 
+  useEffect(
+    () => () => {
+      // Closed before the wallet came up: it shouldn't come up over whatever its owner does next.
+      if (!isUp(currentRequest("connect"))) attempt.current?.abort();
+    },
+    []
+  );
+
   const connect = async (row: WalletRow) => {
     if (!row.connect) return;
+    const { signal } = (attempt.current = new AbortController());
     setStep({ at: "wallet", row });
     try {
-      if (await connectWallet(row.connect)) onClose();
+      if (await connectWallet(row.connect, signal)) onClose();
     } catch (err) {
       const error = whyNot(err, row.wallet.name);
       setStep((now) => (now.at === "wallet" && now.row === row ? { ...now, error } : now));
     }
   };
 
-  // While open: the page behind doesn't scroll, and Escape closes.
-  useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = previous;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [onClose]);
+  const chooseAgain = () => {
+    attempt.current?.abort();
+    setStep({ at: "choose" });
+  };
 
-  // Rendered into <body>: the modal is opened from the nav, whose
-  // backdrop-filter would otherwise become the containing block of this
-  // fixed overlay, shrinking it to the nav's 56px and cutting the card off.
-  // The overlay scrolls when the card is taller than the screen (a phone
-  // with its keyboard up); a tap outside the card closes it.
-  return createPortal(
-    <div className="fixed inset-0 z-50 overflow-y-auto overscroll-contain" role="dialog" aria-modal="true" aria-label="Connect">
-      <div className="fixed inset-0 bg-[#050507]/80 backdrop-blur-sm sm:bg-[#050507]/96 sm:backdrop-blur-2xl" aria-hidden />
+  return (
+    <Dialog
+      label="Connect"
+      onClose={onClose}
+      className="backdrop:bg-[#050507]/80 backdrop:backdrop-blur-sm sm:backdrop:bg-[#050507]/96 sm:backdrop:backdrop-blur-2xl"
+    >
       <div
-        className="relative flex min-h-full items-end justify-center pt-12 sm:items-center sm:p-4"
+        className="flex min-h-full items-end justify-center pt-12 sm:items-start sm:px-4 sm:pt-[12vh] sm:pb-4"
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
@@ -105,7 +106,8 @@ export default function ConnectModal({ onClose }: Props) {
           <div className="px-5 pb-6 sm:px-6">
             {step.at === "choose" && (
               <>
-                <EmailForm onSent={(email) => setStep({ at: "sent", email })} />
+                {/* The answer can come after a wallet was chosen instead. */}
+                <EmailForm onSent={(email) => setStep((now) => (now.at === "choose" ? { at: "sent", email } : now))} />
                 <div className="my-4 flex items-center gap-3 text-muted text-[11px] tracking-widest uppercase">
                   <div className="flex-1 h-px bg-border" />
                   <span>or a Stellar wallet</span>
@@ -120,18 +122,12 @@ export default function ConnectModal({ onClose }: Props) {
             )}
             {step.at === "sent" && <SentState email={step.email} onResend={() => setStep({ at: "choose" })} />}
             {step.at === "wallet" && (
-              <Connecting
-                row={step.row}
-                error={step.error}
-                onRetry={() => connect(step.row)}
-                onBack={() => setStep({ at: "choose" })}
-              />
+              <Connecting row={step.row} error={step.error} onRetry={() => connect(step.row)} onBack={chooseAgain} />
             )}
           </div>
         </div>
       </div>
-    </div>,
-    document.body
+    </Dialog>
   );
 }
 
@@ -142,6 +138,12 @@ function EmailForm({ onSent }: { onSent: (email: string) => void }) {
   const [email, setEmail] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+
+  // On a phone the keyboard would cover the wallets.
+  useEffect(() => {
+    if (!isPhone()) field.current?.focus();
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -152,18 +154,17 @@ function EmailForm({ onSent }: { onSent: (email: string) => void }) {
     const res = await connectEmail(trimmed);
     if (res.ok) return onSent(trimmed);
     setSending(false);
-    setError(res.error || "Failed to send");
+    setError(res.error ?? null);
   };
 
   return (
     <form onSubmit={submit} className="space-y-2">
-      <div className="flex gap-2">
+      <div className="flex gap-2 max-[359px]:flex-col">
         <input
+          ref={field}
           type="email"
           required
           aria-label="Email"
-          // On a phone the keyboard would cover the wallets.
-          autoFocus={!isPhone()}
           autoComplete="email"
           placeholder="you@skyhitz.io"
           value={email}
@@ -175,12 +176,16 @@ function EmailForm({ onSent }: { onSent: (email: string) => void }) {
         <button
           type="submit"
           disabled={sending || email.trim().length === 0}
-          className="shrink-0 px-4 rounded-[10px] text-sm font-semibold transition-colors bg-accent hover:bg-accent-hover text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          className="shrink-0 px-4 py-2.5 rounded-[10px] text-sm font-semibold transition-colors bg-accent hover:bg-accent-hover text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >
           {sending ? "Sending…" : "Email me a link"}
         </button>
       </div>
-      {error && <p className="text-xs text-red">{error}</p>}
+      {error && (
+        <p className="text-xs text-red" role="alert">
+          {error}
+        </p>
+      )}
     </form>
   );
 }
@@ -300,6 +305,7 @@ function Connecting({
 }) {
   const app = wallet.app && wallet.app.id === connect;
   const request = useWalletRequest("connect");
+  const up = isUp(request);
   const how = app
     ? "Connect in the app, then come back here."
     : wallet.web
@@ -312,16 +318,18 @@ function Connecting({
         <Logo wallet={wallet} size={64} />
       </span>
       <div className="space-y-1" role="status">
-        <p className="font-medium">{error ? `${wallet.name} didn't connect` : `Approve in ${wallet.name}`}</p>
+        <p className="font-medium">
+          {error ? `${wallet.name} didn't connect` : up ? `Approve in ${wallet.name}` : `Contacting ${wallet.name}…`}
+        </p>
         <p className={`text-sm ${error ? "text-red" : "text-muted"}`}>{error ?? how}</p>
       </div>
       <div className="w-full space-y-2">
-        {error || (!app && !wallet.web) ? (
+        {error || (up && request?.extension) ? (
           <button type="button" className="btn primary" onClick={onRetry}>
             Try again
           </button>
         ) : (
-          <OpenWallet wallet={wallet.name} open={app ? (request?.open ?? null) : onRetry} className="btn primary" />
+          <OpenWallet wallet={wallet.name} open={request?.open ?? null} className="btn primary" />
         )}
         <button type="button" className="btn ghost" onClick={onBack}>
           Choose another way

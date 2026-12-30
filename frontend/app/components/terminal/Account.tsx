@@ -8,13 +8,15 @@
  */
 import { useState } from "react";
 import { useWallet } from "../../contexts/WalletContext";
+import { errorMessage } from "../../lib/errors";
+import * as gateway from "../../lib/gateway";
 import { loadSdk } from "../../lib/sdk";
-import { NETWORK_PASSPHRASE } from "../../lib/stellar";
+import { NETWORK_PASSPHRASE, readSigned } from "../../lib/stellar";
 import * as api from "../../lib/terminal";
 import type { Me, PlanId, PublicPlan } from "../../lib/terminal";
+import { useTransaction, type CardTransaction } from "../../lib/useTransaction";
+import TxNote from "../TxNote";
 import { stamp } from "./format";
-
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // ─── Sign in ──────────────────────────────────────────────────────────────────
 
@@ -33,7 +35,7 @@ export function useTerminalSignIn(onDone: () => void) {
       await api.verify(publicKey, signed);
       onDone();
     } catch (e) {
-      setError(errText(e));
+      setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -43,47 +45,49 @@ export function useTerminalSignIn(onDone: () => void) {
 
 // ─── Pricing and checkout ─────────────────────────────────────────────────────
 
-type Step = { kind: "idle" } | { kind: "working"; text: string } | { kind: "paid"; text: string } | { kind: "error"; text: string };
+interface PlanNote {
+  plan: PlanId;
+  name: string;
+  /** What it costs in the asset chosen, once the server has said. */
+  pay?: api.Checkout["pay"];
+}
 
-function PlanCard({ plan, me, yearly, onPaid }: { plan: PublicPlan; me: Me | null; yearly: boolean; onPaid: () => void }) {
-  const { connectionType, sign, callContract } = useWallet();
+/** An email account's payment is signed on the server, around the same swap. */
+async function signForEmail({ contractId, method, argsXdr }: api.Checkout["gateway_call"]): Promise<string> {
+  const sdk = await loadSdk();
+  const signed = await gateway.sign(contractId, method, argsXdr.map((a) => sdk.xdr.ScVal.fromXDR(a, "base64")));
+  if (!signed.ok) throw new Error(signed.error);
+  return signed.data.xdr;
+}
+
+function PlanCard({ plan, me, yearly, payment }: { plan: PublicPlan; me: Me | null; yearly: boolean; payment: CardTransaction<PlanNote> }) {
+  const { publicKey, connectionType, sign } = useWallet();
   const [asset, setAsset] = useState<"USDC" | "XLM">("USDC");
-  const [step, setStep] = useState<Step>({ kind: "idle" });
   const current = me?.plan === plan.id;
   const price = yearly ? plan.usd_per_year : plan.usd_per_30_days;
-  const signedIn = !!me?.account && me.via !== "key" && me.via !== "none";
+  const signedIn = !!publicKey && me?.account === publicKey && me.via !== "key";
+  // One payment at a time, whichever plan it is for.
+  const { tx, busy } = payment;
+  const mine = tx?.note.plan === plan.id;
+  const unsure = tx?.stage.at === "done" && !!tx.stage.result.unsure;
 
-  const pay = async () => {
-    try {
-      setStep({ kind: "working", text: "Building your payment" });
-      const c = await api.startCheckout(plan.id, yearly ? 12 : 1, asset);
-      let proof: { xdr?: string; tx_hash?: string };
-      if (connectionType === "email") {
-        setStep({ kind: "working", text: `Paying ${c.pay.amount} ${c.pay.asset}` });
-        const sdk = await loadSdk();
-        const args = c.gateway_call.argsXdr.map((a) => sdk.xdr.ScVal.fromXDR(a, "base64"));
-        const res = await callContract(c.gateway_call.contractId, c.gateway_call.method, args);
-        if (!res.success || !res.hash) throw new Error(res.error ?? "The payment did not go through.");
-        proof = { tx_hash: res.hash };
-      } else {
-        setStep({ kind: "working", text: `Sign to pay ${c.pay.amount} ${c.pay.asset}` });
-        proof = { xdr: await sign(c.xdr, NETWORK_PASSPHRASE) };
+  const pay = () => {
+    const note: PlanNote = { plan: plan.id, name: plan.name };
+    void payment.run(note, async (report) => {
+      let c: api.Checkout;
+      try {
+        c = await api.startCheckout(plan.id, yearly ? 12 : 1, asset);
+      } catch (e) {
+        // Their last payment, which the page had lost sight of.
+        if (e instanceof api.TerminalError && e.code === "already_paid") return { success: true };
+        throw e;
       }
-      setStep({ kind: "working", text: "Confirming on Stellar" });
-      for (let i = 0; i < 20; i++) {
-        const r = await api.confirmCheckout(c.checkout_id, i === 0 ? proof : { tx_hash: proof.tx_hash });
-        if (r.status === "paid") {
-          setStep({ kind: "paid", text: `Paid. ${api.PLAN_LABEL[r.subscription.plan]} until ${stamp(r.subscription.until)}.` });
-          onPaid();
-          return;
-        }
-        if (r.status === "expired") throw new Error(r.message ?? "The checkout expired.");
-        await new Promise((ok) => setTimeout(ok, 3000));
-      }
-      setStep({ kind: "error", text: "Still waiting for the network. It will show up here once it lands." });
-    } catch (e) {
-      setStep({ kind: "error", text: errText(e) });
-    }
+      report({ at: "signing" }, { ...note, pay: c.pay });
+      const xdr = connectionType === "email" ? await signForEmail(c.gateway_call) : await sign(c.xdr, NETWORK_PASSPHRASE);
+      const sent = { ...readSigned(await loadSdk(), xdr), checkout: c.checkout_id };
+      report({ at: "sent", ...sent });
+      return api.payCheckout(sent);
+    });
   };
 
   return (
@@ -107,21 +111,40 @@ function PlanCard({ plan, me, yearly, onPaid }: { plan: PublicPlan; me: Me | nul
       {plan.id === "free" ? (
         <p className="text-xs text-muted">No sign-in needed.</p>
       ) : !signedIn ? (
-        <p className="text-xs text-muted">Connect a wallet or sign in with email to subscribe.</p>
+        <p className="text-xs text-muted">{publicKey ? "Sign in at the top of this page to subscribe." : "Connect a wallet or sign in with email to subscribe."}</p>
       ) : (
         <div className="space-y-2">
           <div className="flex gap-1 text-xs">
             {(["USDC", "XLM"] as const).map((a) => (
-              <button key={a} onClick={() => setAsset(a)} className={`flex-1 rounded border px-2 py-1 ${asset === a ? "border-accent text-foreground" : "border-border text-muted"}`}>
+              <button
+                key={a}
+                onClick={() => setAsset(a)}
+                disabled={!!busy}
+                aria-pressed={asset === a}
+                className={`flex-1 rounded border px-2 py-1 ${asset === a ? "border-accent text-foreground" : "border-border text-muted"}`}
+              >
                 {a}
               </button>
             ))}
           </div>
-          <button disabled={step.kind === "working"} onClick={pay} className="w-full rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm py-2">
-            {step.kind === "working" ? step.text : `Pay $${price.toLocaleString("en-US")} in ${asset}`}
+          <button disabled={!!busy || unsure} onClick={pay} className="w-full rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm py-2">
+            {busy && mine ? busy : `Pay $${price.toLocaleString("en-US")} in ${asset}`}
           </button>
-          {step.kind === "paid" ? <p className="text-xs text-green">{step.text}</p> : null}
-          {step.kind === "error" ? <p className="text-xs text-red">{step.text}</p> : null}
+          {mine && tx.stage.at === "signing" && tx.note.pay ? (
+            <p className="text-xs text-muted">
+              You pay {tx.note.pay.amount} {tx.note.pay.asset}.
+            </p>
+          ) : null}
+          <TxNote
+            of={mine ? payment : { ...payment, tx: undefined }}
+            doing={({ name, pay: p }) => `Your payment of ${p?.amount} ${p?.asset} for ${name} is on its way`}
+            done={({ pay: p }) => (
+              <>
+                {p ? `You paid ${p.amount} ${p.asset}.` : "Your last payment went through already."}
+                {me && me.plan !== "free" ? ` You have ${me.plan_name}${me.until ? ` until ${stamp(me.until)}` : ""}.` : ""}
+              </>
+            )}
+          />
         </div>
       )}
     </div>
@@ -131,6 +154,7 @@ function PlanCard({ plan, me, yearly, onPaid }: { plan: PublicPlan; me: Me | nul
 /** `plans` is null while loading and empty when the API couldn't be reached. */
 export function Pricing({ plans, me, onPaid }: { plans: PublicPlan[] | null; me: Me | null; onPaid: () => void }) {
   const [yearly, setYearly] = useState(false);
+  const payment = useTransaction<PlanNote>("plan", onPaid);
   return (
     <section id="pricing" className="space-y-4 scroll-mt-16">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -159,7 +183,7 @@ export function Pricing({ plans, me, onPaid }: { plans: PublicPlan[] | null; me:
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {(plans ?? []).map((p) => (
-            <PlanCard key={p.id} plan={p} me={me} yearly={yearly} onPaid={onPaid} />
+            <PlanCard key={p.id} plan={p} me={me} yearly={yearly} payment={payment} />
           ))}
         </div>
       )}
@@ -182,7 +206,7 @@ export function KeysAndHooks({ me, onChange }: { me: Me; onChange: () => void })
       if (ok) setMsg(ok);
       onChange();
     } catch (e) {
-      setMsg(errText(e));
+      setMsg(errorMessage(e));
     }
   };
   const keys = (me.keys ?? []).filter((k) => !k.revoked);

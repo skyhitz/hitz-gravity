@@ -1,9 +1,9 @@
 // Server-side Stellar helpers for the gateway.
 //
 // Responsibilities:
-//   1. Run a contract call for an email account: simulate it, check it,
+//   1. Sign a contract call for an email account: simulate it, check it,
 //      create the account if this is its first real action, inner-sign with
-//      the derived key, fee-bump with the sponsor, submit, poll.
+//      the derived key and fee-bump with the sponsor. The page sends it.
 //   2. Create an email account: fully sponsored, with a zero balance, and
 //      recorded in D1 so its reserve can be reclaimed.
 //   3. Sponsor-sourced calls and payments for the legacy reparation claims.
@@ -16,6 +16,8 @@
 // endpoints: anything it hands out for the asking can be collected in bulk.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { simulationError } from "../../app/lib/sim-error.ts";
+import { explain } from "../../app/lib/tx-errors.ts";
 import type { PaymentOutcome, SignedPayment } from "./claim-ledger.ts";
 import { emailDigest, getServerKeys } from "./derive";
 import { recordSponsored } from "./gateway-accounts.ts";
@@ -293,10 +295,6 @@ async function pollForSuccess(
   throw new Error(`tx ${hash} timed out waiting for finalization`);
 }
 
-export interface ExecuteResult {
-  hash: string;
-}
-
 /** A contract call the gateway has agreed to make for an email account. */
 export interface SponsoredCall {
   /** The account's keypair, derived from the session's email. */
@@ -312,15 +310,16 @@ export interface SponsoredCall {
   ip: string;
 }
 
-/** Refuse a simulated call the sponsor shouldn't pay for. */
+/** Refuse a simulated call of `account` that would fail, or that the sponsor shouldn't pay for. */
 function checkSimulation(
-  sim: StellarSdk.rpc.Api.SimulateTransactionResponse
+  sim: StellarSdk.rpc.Api.SimulateTransactionResponse,
+  account: string
 ): asserts sim is StellarSdk.rpc.Api.SimulateTransactionSuccessResponse {
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new GatewayError(400, `simulation failed: ${sim.error}`);
+    throw new GatewayError(400, explain(simulationError(StellarSdk, sim), account));
   }
   if (!StellarSdk.rpc.Api.isSimulationSuccess(sim) || !sim.result) {
-    throw new GatewayError(400, "simulation failed: no result");
+    throw new Error("simulation returned no result");
   }
   // Recording-mode simulation lists every signature the call would need.
   // Anything beyond the account's own would fail on chain, at the sponsor's cost.
@@ -333,8 +332,15 @@ function checkSimulation(
 }
 
 /**
- * End-to-end: run a checked contract call for an email account, the sponsor
- * paying through a fee bump.
+ * Sign a checked contract call for an email account, the sponsor paying
+ * through a fee bump, and hand it over as XDR.
+ *
+ * The page sends it and follows it, the same way as one a wallet signed
+ * (sendSigned in app/lib/stellar.ts). If the Worker sent it, a phone that lost
+ * the answer couldn't tell a payment that went through from one that never
+ * happened, and its owner would pay again. Now an answer that is lost is a
+ * transaction that was never sent. Handing it out gives nothing away: the
+ * signatures fix its content, and it is good for 60 seconds and for one ledger.
  *
  *   1. Refuse while the sponsor is below its operating floor.
  *   2. For a swap that pays USDC to the account, make sure it can hold USDC.
@@ -344,16 +350,13 @@ function checkSimulation(
  *   4. If this is the email's first real action, create its account: fully
  *      sponsored, zero balance, recorded in D1.
  *   5. Build with the account's sequence, simulate again, assemble, sign with
- *      the derived key, fee-bump with the sponsor, submit, poll.
+ *      the derived key and fee-bump with the sponsor.
  *
  * The day's total of sponsored transactions (limits.ts) is charged once, at
  * the first point the sponsor is about to pay for something: calls that fail
  * before that don't use it up.
  */
-export async function runSponsoredContractCall(
-  env: Env,
-  req: SponsoredCall
-): Promise<ExecuteResult> {
+export async function signSponsoredCall(env: Env, req: SponsoredCall): Promise<string> {
   const server = new StellarSdk.rpc.Server(env.RPC_URL);
   const { sponsorKeypair: sponsor } = await getServerKeys(env.MASTER_SECRET);
   const self = req.userKp.publicKey();
@@ -403,7 +406,7 @@ export async function runSponsoredContractCall(
       throw new Error("restore preamble persisted after restore tx");
     }
   }
-  checkSimulation(sim);
+  checkSimulation(sim, self);
   await charge();
 
   // (4)
@@ -415,7 +418,7 @@ export async function runSponsoredContractCall(
     });
     existing = await server.getAccount(self);
     ({ tx, sim } = await simulate(existing.sequenceNumber()));
-    checkSimulation(sim);
+    checkSimulation(sim, self);
   }
 
   // (5) `baseFee` is the sponsor's inclusion bid per operation; the SDK adds
@@ -429,14 +432,7 @@ export async function runSponsoredContractCall(
     env.NETWORK_PASSPHRASE
   );
   feeBump.sign(sponsor);
-
-  const resp = await server.sendTransaction(feeBump);
-  if (resp.status === "ERROR") {
-    const xdr = resp.errorResult?.toXDR("base64");
-    throw new Error(`feebump submit error${xdr ? `: ${xdr}` : ""}`);
-  }
-  const finalHash = await pollForSuccess(server, resp.hash);
-  return { hash: finalHash };
+  return feeBump.toXDR();
 }
 
 /**
@@ -652,7 +648,7 @@ export async function simulateView(
     .build();
   const sim = await server.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`${method} simulation failed: ${sim.error}`);
+    throw new Error(simulationError(StellarSdk, sim));
   }
   if (!StellarSdk.rpc.Api.isSimulationSuccess(sim) || !sim.result) {
     throw new Error(`${method} simulation returned no result`);
@@ -944,7 +940,7 @@ async function ensureUsdcTrustline(
     held = 0n; // the token can't report a balance for this account: it holds none
   }
   if (held < req.call.amountIn) {
-    throw new GatewayError(400, "simulation failed: the account doesn't hold enough to make this swap");
+    throw new GatewayError(400, "Your account doesn't hold enough for this swap.");
   }
   let quoted: bigint;
   try {
@@ -956,10 +952,10 @@ async function ensureUsdcTrustline(
       ])) as bigint
     );
   } catch (err) {
-    throw new GatewayError(400, `simulation failed: ${err instanceof Error ? err.message : String(err)}`);
+    throw new GatewayError(400, explain(err, self));
   }
   if (quoted < req.call.minOut) {
-    throw new GatewayError(400, "simulation failed: the price moved past your slippage tolerance");
+    throw new GatewayError(400, "The price moved past the slippage you allow.");
   }
 
   await charge();

@@ -19,9 +19,9 @@ import { GET as authMe, GET_SESSION as authSession } from "./api/auth/me";
 import { POST as authVerify } from "./api/auth/verify";
 import { POST as adminLegacyReparation } from "./api/admin/legacy-reparation";
 import { GET as gatewayBalances } from "./api/gateway/balances";
-import { POST as gatewayExecute } from "./api/gateway/execute";
 import { POST as gatewayNotify } from "./api/gateway/notify";
 import { POST as gatewayResolve } from "./api/gateway/resolve";
+import { POST as gatewaySign, POST_EXECUTE as gatewayExecute } from "./api/gateway/sign";
 import { GET as gatewaySponsor } from "./api/gateway/sponsor";
 import { GET as holders } from "./api/holders";
 import { GET_ARB_RUNS, GET_CONTRACT_INFO, GET_EVENTS, GET_POOL_RESERVES, GET_STATUS, GET_TX_INFO } from "./api/data";
@@ -58,6 +58,7 @@ const ROUTES: Record<string, Handler> = {
   "POST /api/gateway/execute": gatewayExecute,
   "POST /api/gateway/notify": gatewayNotify,
   "POST /api/gateway/resolve": gatewayResolve,
+  "POST /api/gateway/sign": gatewaySign,
   "GET /api/gateway/sponsor": gatewaySponsor,
   "GET /api/holders": holders,
   "GET /api/data/events": GET_EVENTS,

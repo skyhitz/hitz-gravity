@@ -9,8 +9,8 @@
  * /admin/: what the tab shows once connected, and a Connect button.
  */
 
-import { useState } from "react";
-import ReleaseCard from "./ReleaseCard";
+import { useEffect, useRef, useState, type Ref } from "react";
+import ReleaseCard, { ReleaseNote } from "./ReleaseCard";
 import SendToEmail from "./SendToEmail";
 import AccountPulse from "./AccountPulse";
 import ConnectModal from "./ConnectModal";
@@ -21,6 +21,15 @@ export default function VaultPanel() {
   const { publicKey } = useWallet();
   const { vaulted } = useProtocol();
 
+  // A sale that frees the account takes the release card off the page while its owner looks at the end of
+  // it: show them what came in its place, which says what they sold.
+  const safe = useRef<HTMLDivElement>(null);
+  const before = useRef(vaulted);
+  useEffect(() => {
+    if (before.current && vaulted === false) safe.current?.scrollIntoView({ block: "nearest" });
+    before.current = vaulted;
+  }, [vaulted]);
+
   // Without an account there is no balance to be safe or vaulted with, and
   // the orbit beside the card would only say "connect a wallet" again.
   if (!publicKey) return <NotConnected />;
@@ -28,7 +37,7 @@ export default function VaultPanel() {
   return (
     <div className="vault-layout">
       <div className="stack-lg">
-        {vaulted === true ? <ReleaseCard /> : <SafeOrbit />}
+        {vaulted === true ? <ReleaseCard /> : <SafeOrbit ref={safe} />}
         {/* A vaulted account can only send into a pool, which the card above does. */}
         {vaulted !== true && <SendToEmail />}
       </div>
@@ -41,9 +50,9 @@ export default function VaultPanel() {
 }
 
 /** Safe-orbit message: the connected account is under the Event Horizon. */
-function SafeOrbit() {
+function SafeOrbit({ ref }: { ref: Ref<HTMLDivElement> }) {
   return (
-    <div className="empty-state">
+    <div ref={ref} className="empty-state scroll-mt-32">
       <OrbitGlyph />
       <div className="eyebrow">Safe Orbit</div>
       <h2>You&apos;re free to move.</h2>
@@ -51,6 +60,7 @@ function SafeOrbit() {
         Your balance is below the Event Horizon: you can send HITZ anywhere and trade freely. If a purchase ever takes
         you over L you&apos;ll be Vaulted, and this tab will show how much to sell into the vault to get free again.
       </p>
+      <ReleaseNote />
     </div>
   );
 }

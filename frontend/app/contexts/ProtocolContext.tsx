@@ -70,8 +70,9 @@ export function ProtocolProvider({ children }: { children: ReactNode }) {
 
   const [totalMass, setTotalMass] = useState<bigint>(0n);
   const [safetyLimit, setSafetyLimit] = useState<bigint>(0n);
-  const [balance, setBalance] = useState<bigint | null>(null);
-  const [vaulted, setVaulted] = useState<boolean | null>(null);
+  // With the account it is about: another one's is never shown, not even while its own is being read.
+  const [own, setOwn] = useState<{ account: string; balance: bigint; vaulted: boolean } | null>(null);
+  const { balance, vaulted } = own && own.account === publicKey ? own : { balance: null, vaulted: null };
   const [expectedOut, setExpectedOut] = useState<bigint>(0n);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -88,16 +89,9 @@ export function ProtocolProvider({ children }: { children: ReactNode }) {
       setSafetyLimit(l);
 
       if (publicKey) {
-        const [b, v] = await Promise.all([
-          getBalance(publicKey).catch(() => 0n),
-          isActuallyVaulted(publicKey).catch(() => false),
-        ]);
+        const [b, v] = await Promise.all([getBalance(publicKey), isActuallyVaulted(publicKey)]);
         if (seq !== seqRef.current) return;
-        setBalance(b);
-        setVaulted(v);
-      } else {
-        setBalance(null);
-        setVaulted(null);
+        setOwn({ account: publicKey, balance: b, vaulted: v });
       }
 
       setError(null);

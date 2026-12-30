@@ -24,6 +24,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { verify, type Claim } from "../../lib/gateway";
 import { SUPPORT_EMAIL } from "../../lib/site";
+import { forgetWallet } from "../../lib/wallets";
 
 type State =
   | { kind: "verifying" }
@@ -39,6 +40,7 @@ async function signIn(token: string, confirmed: boolean): Promise<State> {
   if (!res.ok || !res.data.confirm) forgetToken();
   if (!res.ok) return { kind: "error", message: res.error };
   if (res.data.confirm) return { kind: "confirm", token, email: res.data.email };
+  forgetWallet(); // one account at a time, and this is the newer one
   return { kind: "success", claim: res.data.claim };
 }
 

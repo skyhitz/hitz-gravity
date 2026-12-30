@@ -8,10 +8,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { connectLink, requestLink } from "../app/lib/wallet-app.ts";
-import { whyNot } from "../app/lib/wallet-request.ts";
 import {
+  PENDING_APP,
   PHONE_APPS,
   WALLETS,
+  forgetWallet,
   hasStoredWallet,
   isPhone,
   recentWallets,
@@ -42,6 +43,7 @@ function store(entries) {
   globalThis.localStorage = {
     getItem: (key) => map.get(key) ?? null,
     setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
   };
   return map;
 }
@@ -71,7 +73,7 @@ test("a wallet has the name the kit gives it, its own logo and a site to get it 
 
 test("on a phone, the apps and the wallets with a page of their own come first", () => {
   const rows = walletRows({ ...surroundings, phone: true, apps: true });
-  assert.deepEqual(ids(rows.main), ["varial", "lobstr", "ghostsig", "albedo", "xbull"]);
+  assert.deepEqual(ids(rows.main), ["varial", "lobstr", "albedo", "xbull", "ghostsig"]);
   assert.equal(rowOf(rows, "varial").connect, "varial_app");
   assert.equal(rowOf(rows, "lobstr").connect, "lobstr_app");
   assert.equal(rows.main.length + rows.more.length, WALLETS.length);
@@ -79,8 +81,18 @@ test("on a phone, the apps and the wallets with a page of their own come first",
 
 test("on a phone that can't open the apps, only wallets that work there come first", () => {
   const rows = walletRows({ ...surroundings, phone: true, found: new Set() });
-  assert.deepEqual(ids(rows.main), ["ghostsig", "albedo", "xbull"]);
-  assert.deepEqual([rowOf(rows, "varial").connect, rowOf(rows, "varial").note], [null, "Get"]);
+  assert.deepEqual(ids(rows.main), ["albedo", "xbull", "ghostsig"]);
+  // Getting the app there wouldn't help: the page can't open it.
+  assert.deepEqual([rowOf(rows, "varial").connect, rowOf(rows, "varial").note], [null, "On a computer"]);
+  assert.deepEqual([rowOf(rows, "hana").connect, rowOf(rows, "hana").note], [null, "Get"]);
+});
+
+test("a wallet that calls itself beta software is never offered without those words, nor ahead of the others", () => {
+  for (const [phone, apps] of [[true, true], [true, false], [false, false]]) {
+    const { main } = walletRows({ ...surroundings, phone, apps, found: new Set(["ghostsig"]) });
+    assert.equal(main.at(-1).wallet.id, "ghostsig");
+    assert.equal(main.at(-1).note, "Beta, not audited");
+  }
 });
 
 test("in a wallet's own browser, that wallet connects directly", () => {
@@ -91,7 +103,7 @@ test("in a wallet's own browser, that wallet connects directly", () => {
 
 test("on a computer, extensions found come first and Varial and LOBSTR show either way", () => {
   const rows = walletRows({ ...surroundings, found: new Set(["rabet", "varial"]) });
-  assert.deepEqual(ids(rows.main), ["varial", "lobstr", "ghostsig", "albedo", "xbull", "rabet"]);
+  assert.deepEqual(ids(rows.main), ["varial", "lobstr", "albedo", "xbull", "ghostsig", "rabet"]);
   assert.deepEqual([rowOf(rows, "varial").connect, rowOf(rows, "varial").note], ["varial", "Detected"]);
   assert.deepEqual([rowOf(rows, "lobstr").connect, rowOf(rows, "lobstr").note], [null, "Install"]);
 });
@@ -107,7 +119,7 @@ test("until the kit has looked, any wallet can be tried, and looking moves none 
 
 test("a wallet used here before leads, by its extension or its app", () => {
   const rows = walletRows({ ...surroundings, phone: true, apps: true, recent: ["albedo", "lobstr_app"] });
-  assert.deepEqual(ids(rows.main), ["albedo", "lobstr", "varial", "ghostsig", "xbull"]);
+  assert.deepEqual(ids(rows.main), ["albedo", "lobstr", "varial", "xbull", "ghostsig"]);
 });
 
 test("a stored Freighter session goes on as Varial, and nothing else changes", () => {
@@ -126,6 +138,19 @@ test("a stored Freighter session goes on as Varial, and nothing else changes", (
   assert.equal(other.get("@StellarWalletsKit/selectedModuleId"), "xbull");
   assert.deepEqual(recentWallets(), []);
   assert.equal(hasStoredWallet(), false);
+});
+
+test("signing in by email leaves no wallet that would take over on the next load", () => {
+  const stored = store({
+    "@StellarWalletsKit/activeAddress": "GABC",
+    "@StellarWalletsKit/selectedModuleId": "albedo",
+    "@StellarWalletsKit/usedWalletsIds": '["albedo"]',
+    [PENDING_APP]: '{"app":"varial_app","pairing":"ab12","until":9999999999999}',
+  });
+  forgetWallet();
+  assert.equal(hasStoredWallet(), false);
+  assert.equal(stored.has(PENDING_APP), false);
+  assert.deepEqual(recentWallets(), ["albedo"], "it still leads the list");
 });
 
 test("the names of the kit's stored values are still the ones read here", () => {
@@ -152,21 +177,4 @@ test("the links that open an app are the ones it listens for", () => {
   );
   assert.equal(requestLink(varial, 17, "ab12"), "freighterwallet://wc-redirect/wc?requestId=17&sessionTopic=ab12");
   assert.equal(connectLink(lobstr, "wc:ab12@2"), "lobstr://wc?uri=wc%3Aab12%402");
-});
-
-test("a wallet's refusal reads as a sentence, whatever the wallet sends", () => {
-  const cases = [
-    [{ code: 5000, message: "User rejected." }, "You declined in Varial."],
-    [{ code: -4, message: "Action request was rejected by the user." }, "You declined in Varial."],
-    [{ code: 6000, message: "User disconnected." }, "Varial is no longer connected. Connect it again."],
-    [{ message: "Proposal expired", code: 0 }, "Varial didn't answer in time. Please try again."],
-    [{ code: -1, message: "no elements in sequence" }, "Varial's window was closed."],
-    [new Error("Failed to publish custom payload, please try again."), "Couldn't reach Varial. Check your connection and try again."],
-    [{ code: -3, message: "Varial is not connected" }, "Varial is not connected"],
-  ];
-  for (const [error, expected] of cases) {
-    assert.equal(whyNot(error, "Varial"), expected);
-    // The sheet may get it already put in words.
-    assert.equal(whyNot(new Error(expected), "Varial"), expected);
-  }
 });

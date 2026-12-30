@@ -12,32 +12,50 @@
  * the vault's exact fee math, then confirm with the contract's `quote`.
  *
  * Projections are previews; the token decides on chain. It re-syncs the
- * vault flag on every transfer, so no separate release call is needed.
+ * vault flag on every transfer, so no separate release call is needed. Once
+ * it has released the account, the tab shows another card, and what was sold
+ * is on that one (ReleaseNote).
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useWallet } from "../contexts/WalletContext";
 import { useProtocol } from "../contexts/ProtocolContext";
 import { useVaultPools } from "../lib/useVaultPools";
 import { HITZ_ADDRESS, getTokenInfos, knownToken, type TokenInfo } from "../lib/tokens";
-import { explainVaultError, quoteOnChain, swapCall } from "../lib/vault";
+import { quoteOnChain, swapCall } from "../lib/vault";
 import { FEE_CAP, VaultMathError, poolsFromStates, swap as vaultSwap, type Hop } from "../lib/vaultMath";
 import { limitFor, minimumToRelease } from "../lib/gravity";
-import { applySlippage, formatStroops, parseAmount } from "../lib/swap";
+import { applySlippage, fieldAmount, formatStroops, parseAmount, typedAmount } from "../lib/swap";
 import { fmtFixed } from "../lib/format";
-import { errorMessage } from "../lib/errors";
+import { explain } from "../lib/tx-errors";
+import { useTransaction } from "../lib/useTransaction";
 import Orbit, { orbitState } from "./Orbit";
+import TxNote from "./TxNote";
 
 const SLIPPAGE_BPS = 100; // 1%
 
-type TxState =
-  | { status: "idle" }
-  | { status: "signing" }
-  | { status: "success"; hash: string }
-  | { status: "error"; error: string };
+/** What a sale is remembered by. */
+interface Sale {
+  /** "1,234.5 HITZ" */
+  sold: string;
+  symbol: string;
+  decimals: number;
+}
 
-function toInput(stroops: bigint): string {
-  return stroops > 0n ? formatStroops(stroops).replace(/,/g, "") : "";
+/** What became of the last sale to release, on whichever card the tab shows. */
+export function ReleaseNote() {
+  return (
+    <TxNote
+      of={useTransaction<Sale>("release")}
+      doing={({ sold, symbol }) => `Selling ${sold} for ${symbol}`}
+      done={({ sold, symbol, decimals }, { returned }) => (
+        <>
+          You sold {sold} for {returned && `${formatStroops(BigInt(returned), decimals)} `}
+          {symbol}.
+        </>
+      )}
+    />
+  );
 }
 
 export default function ReleaseCard() {
@@ -64,15 +82,15 @@ export default function ReleaseCard() {
   const [picked, setPicked] = useState<string | null>(null);
   const asset = picked && assets.includes(picked) ? picked : assets[0] ?? null;
   const [amount, setAmount] = useState("");
-  const [tx, setTx] = useState<TxState>({ status: "idle" });
-
-  const amountStroops = useMemo(() => {
-    try {
-      return parseAmount(amount);
-    } catch {
-      return 0n;
-    }
-  }, [amount]);
+  const sale = useTransaction<Sale>("release", () => {
+    void refreshPools();
+    void refresh();
+  });
+  const enter = (value: string) => {
+    setAmount(value);
+    sale.clear();
+  };
+  const amountStroops = parseAmount(amount);
 
   // ─── Gravity ─────────────────────────────────────────────────────────────
   const minToRelease = useMemo(() => (balance === null ? null : minimumToRelease(balance, totalMass)), [balance, totalMass]);
@@ -100,7 +118,7 @@ export default function ReleaseCard() {
     const h = setTimeout(() => {
       quoteOnChain(HITZ_ADDRESS, asset, amountStroops)
         .then((out) => !cancelled && setChain({ key: quoteKey, out, error: null }))
-        .catch((err) => !cancelled && setChain({ key: quoteKey, out: null, error: explainVaultError(String(err?.message ?? err)) }));
+        .catch((err) => !cancelled && setChain({ key: quoteKey, out: null, error: explain(err) }));
     }, 350);
     return () => {
       cancelled = true;
@@ -115,33 +133,25 @@ export default function ReleaseCard() {
   const state = orbitState(balance, 0n, safetyLimit, true);
 
   // ─── Sell ────────────────────────────────────────────────────────────────
-  const handleSell = useCallback(async () => {
-    if (!publicKey || !asset || confirmedOut === null || amountStroops <= 0n) return;
-    setTx({ status: "signing" });
-    try {
-      const call = await swapCall({
-        account: publicKey,
-        tokenIn: HITZ_ADDRESS,
-        tokenOut: asset,
-        amountIn: amountStroops,
-        expectedOut: confirmedOut,
-        slippageBps: SLIPPAGE_BPS,
-      });
-      const res = await callContract(call.contractId, call.method, call.args);
-      if (res.success && res.hash) {
-        setTx({ status: "success", hash: res.hash });
-        setAmount("");
-        void refreshPools();
-        void refresh();
-      } else {
-        setTx({ status: "error", error: explainVaultError(res.error || "Transaction failed") });
+  const handleSell = async () => {
+    if (!publicKey || !asset || !assetInfo || confirmedOut === null || amountStroops <= 0n) return;
+    const { success } = await sale.run(
+      { sold: `${formatStroops(amountStroops)} HITZ`, symbol: assetInfo.symbol, decimals: assetInfo.decimals },
+      async (report) => {
+        const call = await swapCall({
+          account: publicKey,
+          tokenIn: HITZ_ADDRESS,
+          tokenOut: asset,
+          amountIn: amountStroops,
+          expectedOut: confirmedOut,
+          slippageBps: SLIPPAGE_BPS,
+        });
+        return callContract(call.contractId, call.method, call.args, report);
       }
-    } catch (err) {
-      setTx({ status: "error", error: explainVaultError(errorMessage(err)) });
-    }
-  }, [publicKey, asset, confirmedOut, amountStroops, callContract, refreshPools, refresh]);
+    );
+    if (success) setAmount("");
+  };
 
-  const busy = tx.status === "signing";
   const tooMuch = balance !== null && amountStroops > balance;
   const feeRate = local && "hop" in local ? local.hop.feeRate : null;
 
@@ -176,12 +186,20 @@ export default function ReleaseCard() {
           </div>
         </div>
 
-        <div style={{ marginTop: 24 }}>
+        <fieldset disabled={!!sale.busy} className="min-w-0 transition-opacity disabled:opacity-60" style={{ marginTop: 24 }}>
           <div className="field-group">
             <div className="field-label">Receive</div>
             <div className="seg" role="group" aria-label="Asset to receive">
               {assets.map((a) => (
-                <button key={a} className={a === asset ? "active" : ""} aria-pressed={a === asset} onClick={() => setPicked(a)}>
+                <button
+                  key={a}
+                  className={a === asset ? "active" : ""}
+                  aria-pressed={a === asset}
+                  onClick={() => {
+                    setPicked(a);
+                    sale.clear();
+                  }}
+                >
                   <span className="dot" style={{ background: info(a).color }} />
                   {info(a).symbol}
                 </button>
@@ -197,14 +215,14 @@ export default function ReleaseCard() {
                 <button
                   type="button"
                   className="max-btn"
-                  onClick={() => setAmount(toInput(minToRelease))}
+                  onClick={() => enter(fieldAmount(minToRelease))}
                   title="Fill in the smallest sale that releases your account."
                 >
                   Min to release
                 </button>
               )}
             </div>
-            <input className="inp mono" placeholder="0.00" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/,/g, ""))} />
+            <input className="inp mono" placeholder="0.00" inputMode="decimal" value={amount} onChange={(e) => enter(typedAmount(e.target.value))} />
             {minToRelease !== null && minToRelease > 0n && (
               <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 6, letterSpacing: "0.02em" }}>
                 Smallest sale that releases you:{" "}
@@ -214,7 +232,7 @@ export default function ReleaseCard() {
               </div>
             )}
           </div>
-        </div>
+        </fieldset>
 
         <div className="sacrifice-meter">
           <div className="row">
@@ -264,14 +282,10 @@ export default function ReleaseCard() {
         <div style={{ marginTop: 20 }}>
           <button
             className="btn purple"
-            disabled={!publicKey || !asset || amountStroops <= 0n || tooMuch || confirmedOut === null || busy}
+            disabled={!publicKey || !asset || amountStroops <= 0n || tooMuch || confirmedOut === null || !!sale.busy}
             onClick={handleSell}
           >
-            {busy
-              ? "Awaiting signature…"
-              : tooMuch
-                ? "More than your balance"
-                : `Sell ${amount || "0"} HITZ${assetInfo ? ` for ${assetInfo.symbol}` : ""}`}
+            {sale.busy ?? (tooMuch ? "More than your balance" : `Sell ${amount || "0"} HITZ${assetInfo ? ` for ${assetInfo.symbol}` : ""}`)}
           </button>
           {confirmedOut !== null && assetInfo && (
             <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 8, textAlign: "center" }}>
@@ -280,28 +294,7 @@ export default function ReleaseCard() {
           )}
         </div>
 
-        {tx.status === "success" && (
-          <div className="alert info" style={{ marginTop: 14 }}>
-            <span className="icon">✓</span>
-            <div>
-              Sale confirmed ·{" "}
-              <a
-                href={`https://stellar.expert/explorer/public/tx/${tx.hash}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: "var(--accent)", textDecoration: "underline" }}
-              >
-                view tx
-              </a>
-            </div>
-          </div>
-        )}
-        {tx.status === "error" && (
-          <div className="alert danger" style={{ marginTop: 14 }}>
-            <span className="icon">⚠</span>
-            <div style={{ wordBreak: "break-word" }}>{tx.error}</div>
-          </div>
-        )}
+        <ReleaseNote />
       </div>
     </div>
   );

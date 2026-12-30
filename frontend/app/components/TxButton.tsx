@@ -1,8 +1,7 @@
 "use client";
 
 import { useState, ReactNode } from "react";
-import { TxResult } from "../lib/stellar";
-import { errorMessage } from "../lib/errors";
+import { unsent, type TxResult } from "../lib/tx-errors";
 
 interface Props {
   label: string;
@@ -31,13 +30,10 @@ export default function TxButton({
     setLoading(true);
     setResult(null);
     try {
-      const res = await onClick();
-      setResult(res);
+      setResult(await onClick());
     } catch (e: unknown) {
-      setResult({
-        success: false,
-        error: errorMessage(e),
-      });
+      // An amount that isn't one: a transaction that fails says so in its result.
+      setResult(unsent(e));
     } finally {
       setLoading(false);
     }
@@ -54,28 +50,23 @@ export default function TxButton({
       </button>
       {result && (
         <div
-          className={`text-sm rounded-lg px-3 py-2 font-mono ${
+          role="status"
+          className={`text-sm rounded-lg px-3 py-2 break-words ${
             result.success
               ? "bg-green/10 text-green"
               : "bg-red/10 text-red"
           }`}
         >
-          {result.success ? (
-            <>
-              Success{" "}
-              {result.hash && (
-                <a
-                  href={`https://stellar.expert/explorer/public/tx/${result.hash}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline"
-                >
-                  View tx
-                </a>
-              )}
-            </>
-          ) : (
-            <span className="break-all">{result.error}</span>
+          {result.success ? "Success" : result.error}{" "}
+          {result.hash && (
+            <a
+              href={`https://stellar.expert/explorer/public/tx/${result.hash}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline"
+            >
+              View tx
+            </a>
           )}
         </div>
       )}

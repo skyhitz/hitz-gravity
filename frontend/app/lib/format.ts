@@ -9,8 +9,9 @@
  */
 
 /**
- * Format a bigint stroop amount to a locale-aware string with exactly
- * `digits` fractional digits. Token decimals default to 7 (HITZ).
+ * Format a bigint stroop amount to a string with exactly `digits` fractional
+ * digits. Token decimals default to 7 (HITZ). The same in every browser: the
+ * decimals come after a point, so a point can't stand between thousands.
  */
 export function fmtFixed(
   stroops: bigint | null | undefined,
@@ -25,7 +26,7 @@ export function fmtFixed(
   const frac = abs % divisor;
   const fracStr = frac.toString().padStart(decimals, "0").slice(0, digits);
   // Insert thousands separators in the whole part.
-  const wholeStr = whole.toLocaleString();
+  const wholeStr = whole.toLocaleString("en-US");
   const prefix = negative ? "-" : "";
   return digits === 0 ? `${prefix}${wholeStr}` : `${prefix}${wholeStr}.${fracStr}`;
 }

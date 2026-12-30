@@ -16,8 +16,8 @@
 
 import type { ModuleInterface, ModuleType } from "@creit.tech/stellar-wallets-kit";
 import type { SignClient } from "@walletconnect/sign-client";
-import { ask, currentRequest } from "./wallet-request.ts";
-import { PHONE_APPS, WALLETS, isPhone, type PhoneApp } from "./wallets.ts";
+import { ask } from "./wallet-request.ts";
+import { PENDING_APP, PHONE_APPS, WALLETS, isPhone, type PhoneApp } from "./wallets.ts";
 
 /**
  * The site's Project ID at dashboard.walletconnect.com. Every visitor can read
@@ -41,7 +41,7 @@ const SIGN = "stellar_signXDR";
 
 /** How long an app has to answer. WalletConnect's own limit. */
 const ANSWER_MS = 5 * 60_000;
-/** How long the relay has to take a new request. The library alone would keep trying for a minute. */
+/** How long the relay has to take a new request, the library's download included. Alone it would try for a minute. */
 const RELAY_MS = 20_000;
 
 type Client = InstanceType<typeof SignClient>;
@@ -103,42 +103,20 @@ async function startClient(): Promise<Client> {
 }
 
 /**
- * Fetches the answer that came while the visitor was in the app. The line has
- * to be opened afresh even if it looks fine: a phone cuts it without telling
+ * The page shows again: opens the line to the relay afresh, to fetch the
+ * answer that came while the visitor was in the app, or for the next request
+ * to go out on. It may look fine and be dead: a phone cuts it without telling
  * the page.
  */
-function catchUp({ core: { relayer } }: Client) {
-  // A web wallet's request is opened by a call instead of a link, and has nothing to do with the relay.
-  const waiting = typeof currentRequest()?.open === "string" || pendingApp();
-  if (document.visibilityState !== "visible" || !waiting) return;
+function catchUp(started: Client) {
+  const { relayer } = started.core;
+  if (document.visibilityState !== "visible" || !(pendingApp() || sessionOf(started))) return;
   (relayer.connected ? relayer.restartTransport() : relayer.transportOpen()).catch(() => {
     /* offline: the library tries again by itself */
   });
 }
 
-// ─── Connecting ──────────────────────────────────────────────────────────────
-
-/** Opens an app to connect it, and gives the address its owner chose there. */
-export function connectApp(app: PhoneApp, signal: AbortSignal): Promise<string> {
-  const connect = async (ready: (link: string) => boolean) => {
-    const started = await loadApps();
-    const { uri = "", approval } = await inTime(
-      started.connect({ optionalNamespaces: { stellar: { chains: [CHAIN], methods: [SIGN], events: [] } } })
-    );
-    const link = connectLink(app, uri);
-    if (!ready(link)) throw new Error("Cancelled.");
-    const pairing = uri.slice("wc:".length, uri.indexOf("@"));
-    remember({ app: app.id, pairing, until: Date.now() + ANSWER_MS });
-    try {
-      window.location.href = link;
-      return settle(started, await approval(), signal);
-    } finally {
-      if (pending()?.pairing === pairing) remember(null);
-    }
-  };
-  return ask("connect", app.name, connect, signal);
-}
-
+/** `work`, unless the relay takes too long over it. */
 function inTime<T>(work: Promise<T>): Promise<T> {
   const limit = new Promise<never>((_, reject) => {
     setTimeout(() => reject(new Error("The socket took too long.")), RELAY_MS);
@@ -146,12 +124,41 @@ function inTime<T>(work: Promise<T>): Promise<T> {
   return Promise.race([work, limit]);
 }
 
+// ─── Connecting ──────────────────────────────────────────────────────────────
+
+/** Opens an app to connect it, and gives the address its owner chose there. */
+export async function connectApp(app: PhoneApp, signal: AbortSignal): Promise<string> {
+  let pairing: string | undefined;
+  try {
+    return await ask({ kind: "connect", wallet: app.name, signal }, async (ready) => {
+      const { started, uri, approval } = await inTime(propose());
+      const link = connectLink(app, uri);
+      if (!ready(link)) throw new Error("Cancelled.");
+      pairing = uri.slice("wc:".length, uri.indexOf("@"));
+      remember({ app: app.id, pairing, until: Date.now() + ANSWER_MS });
+      window.location.href = link;
+      return settle(started, await approval(), signal);
+    });
+  } finally {
+    // Answered or called off. It stays only when the page is dropped, for resumeApp().
+    if (pairing && pending()?.pairing === pairing) remember(null);
+  }
+}
+
+async function propose() {
+  const started = await loadApps();
+  const { uri = "", approval } = await started.connect({
+    optionalNamespaces: { stellar: { chains: [CHAIN], methods: [SIGN], events: [] } },
+  });
+  return { started, uri, approval };
+}
+
 /** Keeps a new connection and ends the ones before it, or ends the new one when nobody waits for it anymore. */
 function settle(started: Client, session: Session, signal: AbortSignal): string {
   const address = addressOf(session);
   if (signal.aborted || !address) {
     end(started, session.topic);
-    throw new Error("The app shared no address.");
+    throw new Error("The app shared no address on Stellar's main network. Switch networks there, then try again.");
   }
   for (const { topic } of started.session.getAll()) {
     if (topic !== session.topic) end(started, topic);
@@ -165,9 +172,9 @@ function end(started: Client, topic: string) {
   });
 }
 
-/** "stellar:pubnet:G…" */
+/** Its address on mainnet, out of "stellar:pubnet:G…". An app on another network may list that one too, and first. */
 function addressOf(session: Session): string | undefined {
-  return session.namespaces.stellar?.accounts[0]?.split(":")[2];
+  return session.namespaces.stellar?.accounts.find((account) => account.startsWith(`${CHAIN}:`))?.split(":")[2];
 }
 
 /** The newest live connection, to this address if one is given. */
@@ -183,9 +190,17 @@ export async function appConnected(address: string): Promise<boolean> {
   return !!sessionOf(await loadApps(), address);
 }
 
-/** Ends the connection: the visitor disconnected, or connected another wallet. */
+/**
+ * Ends the connection: the visitor disconnected, or connected another wallet.
+ * What it was made with ends too, or the relay would hear from this visitor
+ * for another month.
+ */
 export function leaveApps(): void {
-  client?.then((started) => started.session.getAll().forEach(({ topic }) => end(started, topic))).catch(() => {});
+  client
+    ?.then((started) => {
+      for (const { topic } of [...started.session.getAll(), ...started.core.pairing.getPairings()]) end(started, topic);
+    })
+    .catch(() => {});
 }
 
 // ─── When the page was dropped meanwhile ─────────────────────────────────────
@@ -198,12 +213,10 @@ interface Pending {
   until: number;
 }
 
-const PENDING_KEY = "skyhitz-connecting-app";
-
 function remember(attempt: Pending | null) {
   try {
-    if (attempt) localStorage.setItem(PENDING_KEY, JSON.stringify(attempt));
-    else localStorage.removeItem(PENDING_KEY);
+    if (attempt) localStorage.setItem(PENDING_APP, JSON.stringify(attempt));
+    else localStorage.removeItem(PENDING_APP);
   } catch {
     // Storage is blocked: a dropped page then starts over.
   }
@@ -211,7 +224,7 @@ function remember(attempt: Pending | null) {
 
 function pending(): Pending | null {
   try {
-    const attempt: Pending | null = JSON.parse(localStorage.getItem(PENDING_KEY) ?? "null");
+    const attempt: Pending | null = JSON.parse(localStorage.getItem(PENDING_APP) ?? "null");
     return attempt && attempt.until > Date.now() ? attempt : null;
   } catch {
     return null;
@@ -228,6 +241,8 @@ export function pendingApp(): PhoneApp | null {
 export async function resumeApp(signal: AbortSignal): Promise<string> {
   const attempt = pending();
   if (!attempt) throw new Error("No app was open.");
+  // Another account signed in instead: approving this one late must not replace it.
+  signal.addEventListener("abort", () => remember(null));
   const started = await loadApps();
   const session = await new Promise<Session>((resolve, reject) => {
     const look = () => {
@@ -254,25 +269,29 @@ export async function resumeApp(signal: AbortSignal): Promise<string> {
 
 /** Opens an app to sign a transaction. */
 function signInApp(app: PhoneApp, xdr: string, address?: string): Promise<{ signedTxXdr: string }> {
-  return ask("sign", app.name, async (ready) => {
-    const started = await loadApps();
+  return ask({ kind: "sign", wallet: app.name }, async (ready) => {
+    const started = await inTime(loadApps());
     const session = sessionOf(started, address);
     if (!session) {
       onEnded();
       throw new Error(`${app.name} is no longer connected. Connect it again.`);
     }
     const request = { method: SIGN, params: { xdr } };
-    // Comes when the relay has the request, and also when it couldn't be sent.
-    // Then there is nothing in the app to see, and request() below fails.
+    let onSent = () => {};
+    const isSent = new Promise<void>((resolve) => (onSent = resolve));
     const sent = (event: { id: number; topic: string; request: unknown }) => {
-      if (event.request !== request || !started.core.relayer.connected) return;
+      if (event.request !== request) return;
+      onSent();
       const link = requestLink(app, event.id, event.topic);
-      if (ready(link)) window.location.href = link;
+      // This comes when the relay has the request, and also when it couldn't be reached. Then there is
+      // nothing to see in the app, and the request below fails.
+      if (ready(link) && started.core.relayer.connected) window.location.href = link;
     };
     started.on("session_request_sent", sent);
     try {
-      const { signedXDR } = await started.request<{ signedXDR: string }>({ topic: session.topic, chainId: CHAIN, request });
-      return { signedTxXdr: signedXDR };
+      const answer = started.request<{ signedXDR: string }>({ topic: session.topic, chainId: CHAIN, request });
+      await Promise.race([answer, inTime(isSent)]);
+      return { signedTxXdr: (await answer).signedXDR };
     } finally {
       started.off("session_request_sent", sent);
     }

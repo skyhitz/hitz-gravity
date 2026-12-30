@@ -16,16 +16,17 @@
  * timelocked, and worth doing with the runbook open.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useWallet } from "../../contexts/WalletContext";
 import { useVaultPools } from "../../lib/useVaultPools";
 import { getAdmin, getPendingUpgrade, type PendingUpgrade } from "../../lib/stellar";
 import { knownToken, readBalance } from "../../lib/tokens";
-import { VAULT_ID, depositAmount, depositCall, explainVaultError, readVaultStatus, type VaultStatus } from "../../lib/vault";
-import { formatStroops, parseAmount } from "../../lib/swap";
+import { VAULT_ID, depositAmount, depositCall, readVaultStatus, type VaultStatus } from "../../lib/vault";
+import { formatStroops, parseAmount, typedAmount } from "../../lib/swap";
 import { fmtFixed, truncAddr } from "../../lib/format";
 import { HITZ_ADDRESS } from "../../lib/tokens";
-import { errorMessage } from "../../lib/errors";
+import { useTransaction } from "../../lib/useTransaction";
+import TxNote from "../TxNote";
 
 const TOLERANCE_BPS = 50n; // the deposit accepts the pool ratio ± 0.5%
 
@@ -62,13 +63,7 @@ export default function VaultAdmin({ publicKey }: { publicKey: string | null }) 
   const [asset, setAsset] = useState<string | null>(null);
   const pool = useMemo(() => pools?.find((p) => p.asset === (asset ?? pools[0]?.asset)) ?? null, [pools, asset]);
   const [hitzInput, setHitzInput] = useState("");
-  const hitz = useMemo(() => {
-    try {
-      return parseAmount(hitzInput);
-    } catch {
-      return 0n;
-    }
-  }, [hitzInput]);
+  const hitz = parseAmount(hitzInput);
   const amount = pool && hitz > 0n ? depositAmount(pool, hitz) : 0n;
   const sym = pool ? knownToken(pool.asset)?.symbol ?? truncAddr(pool.asset, 4, 4) : "";
 
@@ -87,13 +82,10 @@ export default function VaultAdmin({ publicKey }: { publicKey: string | null }) 
   }, [publicKey, pool, balKey]);
   const bal = balances?.key === balKey ? balances : null;
 
-  const [tx, setTx] = useState<{ status: "idle" | "signing" } | { status: "done"; hash: string } | { status: "error"; error: string }>({
-    status: "idle",
-  });
-  const deposit = useCallback(async () => {
+  const deposit = useTransaction<{ hitz: string; symbol: string }>("deposit", () => void refresh());
+  const makeDeposit = async () => {
     if (!publicKey || !pool || hitz <= 0n) return;
-    setTx({ status: "signing" });
-    try {
+    const { success } = await deposit.run({ hitz: formatStroops(hitz), symbol: sym }, async (report) => {
       const call = await depositCall({
         account: publicKey,
         asset: pool.asset,
@@ -101,18 +93,10 @@ export default function VaultAdmin({ publicKey }: { publicKey: string | null }) 
         minAmount: (amount * (10_000n - TOLERANCE_BPS)) / 10_000n,
         maxAmount: (amount * (10_000n + TOLERANCE_BPS)) / 10_000n + 1n,
       });
-      const res = await callContract(call.contractId, call.method, call.args);
-      if (res.success && res.hash) {
-        setTx({ status: "done", hash: res.hash });
-        setHitzInput("");
-        void refresh();
-      } else {
-        setTx({ status: "error", error: explainVaultError(res.error ?? "Transaction failed") });
-      }
-    } catch (e) {
-      setTx({ status: "error", error: explainVaultError(errorMessage(e)) });
-    }
-  }, [publicKey, pool, hitz, amount, callContract, refresh]);
+      return callContract(call.contractId, call.method, call.args, report);
+    });
+    if (success) setHitzInput("");
+  };
 
   return (
     <div className="space-y-6">
@@ -174,7 +158,16 @@ export default function VaultAdmin({ publicKey }: { publicKey: string | null }) 
             </button>
           ))}
         </div>
-        <input value={hitzInput} onChange={(e) => setHitzInput(e.target.value.replace(/,/g, ""))} placeholder="HITZ to deposit" inputMode="decimal" />
+        <input
+          value={hitzInput}
+          onChange={(e) => {
+            setHitzInput(typedAmount(e.target.value));
+            deposit.clear();
+          }}
+          disabled={!!deposit.busy}
+          placeholder="HITZ to deposit"
+          inputMode="decimal"
+        />
         <p className="text-muted text-xs mono">
           {pool && hitz > 0n ? `+ ${formatStroops(amount)} ${sym} (accepted within ±0.5%)` : `the matching ${sym} is computed from the pool`}
         </p>
@@ -186,20 +179,21 @@ export default function VaultAdmin({ publicKey }: { publicKey: string | null }) 
         <button
           type="button"
           className="btn primary btn-sm"
-          disabled={!publicKey || !pool || hitz <= 0n || tx.status === "signing" || (bal?.hitz != null && hitz > bal.hitz) || (bal?.asset != null && amount > bal.asset)}
-          onClick={deposit}
+          disabled={!publicKey || !pool || hitz <= 0n || !!deposit.busy || (bal?.hitz != null && hitz > bal.hitz) || (bal?.asset != null && amount > bal.asset)}
+          onClick={makeDeposit}
         >
-          {tx.status === "signing" ? "Awaiting signature…" : `Deposit ${hitzInput || "0"} HITZ + ${pool && hitz > 0n ? formatStroops(amount) : "0"} ${sym}`}
+          {deposit.busy ?? `Deposit ${hitzInput || "0"} HITZ + ${pool && hitz > 0n ? formatStroops(amount) : "0"} ${sym}`}
         </button>
-        {tx.status === "done" && (
-          <p className="text-xs text-green">
-            Deposited ·{" "}
-            <a className="underline" href={`https://stellar.expert/explorer/public/tx/${tx.hash}`} target="_blank" rel="noopener noreferrer">
-              view tx
-            </a>
-          </p>
-        )}
-        {tx.status === "error" && <p className="text-xs text-red break-words">{tx.error}</p>}
+        <TxNote
+          of={deposit}
+          doing={({ hitz, symbol }) => `Depositing ${hitz} HITZ and ${symbol}`}
+          done={({ hitz, symbol }, { returned }) => (
+            <>
+              You deposited {hitz} HITZ and {returned && `${formatStroops(BigInt(returned))} `}
+              {symbol}.
+            </>
+          )}
+        />
       </div>
     </div>
   );

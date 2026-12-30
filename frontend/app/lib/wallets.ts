@@ -27,9 +27,10 @@ export interface Wallet {
   /** Its logo, in public/wallets/. */
   icon: string;
   /**
-   * What makes it work in any browser: a page of the wallet's own, opened
-   * beside this one. A wallet without it has to be in the browser already, as
-   * an extension or because the page is open in the wallet's own browser.
+   * The words beside a wallet that works in any browser: it is a page of its
+   * own, opened beside this one. A wallet without them has to be in the
+   * browser already, as an extension or because the page is open in the
+   * wallet's own browser.
    */
   web?: string;
   app?: PhoneApp;
@@ -53,9 +54,10 @@ export const WALLETS: readonly Wallet[] = [
     icon: "lobstr.png",
     app: { id: "lobstr_app", name: "LOBSTR", link: "lobstr://" },
   },
-  { id: "ghostsig", name: "GHOSTSIG", url: "https://ghostsig.dev", icon: "ghostsig.svg", web: "Passkey" },
   { id: "albedo", name: "Albedo", url: "https://albedo.link/", icon: "albedo.png", web: "Web wallet" },
   { id: "xbull", name: "xBull", url: "https://xbull.app", icon: "xbull.png", web: "Web wallet" },
+  // Its own page: "GHOSTSIG is beta software. It has not been audited. Use it at your own risk."
+  { id: "ghostsig", name: "GHOSTSIG", url: "https://ghostsig.dev", icon: "ghostsig.svg", web: "Beta, not audited" },
   { id: "hana", name: "Hana Wallet", url: "https://hanawallet.io/", icon: "hana.png" },
   { id: "rabet", name: "Rabet", url: "https://rabet.io/", icon: "rabet.png" },
   { id: "metamask", name: "MetaMask", url: "https://metamask.io", icon: "metamask.svg" },
@@ -99,6 +101,8 @@ export function walletRows({ apps, phone, found, recent }: Surroundings): { main
     if (wallet.web) return { wallet, connect: wallet.id, note: wallet.web };
     // Until the kit has looked, a tap tries: the wallet may well be there.
     if (!found) return { wallet, connect: wallet.id, note: "" };
+    // Varial and LOBSTR, on a phone where the page can't open their apps: in the apps' own browsers it can't either.
+    if (phone && wallet.app) return { wallet, connect: null, note: "On a computer" };
     return { wallet, connect: null, note: phone ? "Get" : "Install" };
   });
 
@@ -110,8 +114,8 @@ export function walletRows({ apps, phone, found, recent }: Surroundings): { main
 
   // At once: the wallets that work here, the ones used here before and, on a
   // computer, Varial and LOBSTR to install. The wallets used before lead. Past
-  // them the order never changes, so no row moves under a finger when the kit
-  // reports what it found.
+  // them the order never changes: a wallet the kit reports later comes in below
+  // the ones that are up already.
   const main = rows
     .filter((row) => (row.connect && row.note) || lastUse(row) < recent.length || (!phone && row.wallet.app))
     .sort((a, b) => lastUse(a) - lastUse(b));
@@ -162,6 +166,19 @@ export function recentWallets(): string[] {
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
+  }
+}
+
+/** Where lib/wallet-app.ts keeps the app that is open to connect, in case the phone drops the page meanwhile. */
+export const PENDING_APP = "skyhitz-connecting-app";
+
+/** Signs the wallet out before the next load: its owner signed in by email instead. */
+export function forgetWallet(): void {
+  try {
+    localStorage.removeItem(STORED.address);
+    localStorage.removeItem(PENDING_APP);
+  } catch {
+    // Storage is blocked: nothing was stored.
   }
 }
 

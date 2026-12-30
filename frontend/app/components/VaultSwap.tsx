@@ -20,9 +20,13 @@
  *    S and L a little; the Event Horizon check uses the L the trade leaves.
  *  - Vaulted accounts can still trade: selling HITZ into the vault is a
  *    transfer to a registered pool, which the token always allows.
+ *  - While a swap is under way the form is locked, and what became of it is
+ *    under the button, also when its owner comes back to the tab
+ *    (lib/useTransaction.ts). A new amount clears it.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useWallet } from "../contexts/WalletContext";
 import { useProtocol } from "../contexts/ProtocolContext";
 import { useVaultPools } from "../lib/useVaultPools";
@@ -35,7 +39,7 @@ import {
   type BalanceRead,
   type TokenInfo,
 } from "../lib/tokens";
-import { explainVaultError, quoteOnChain, swapCall } from "../lib/vault";
+import { quoteOnChain, swapCall } from "../lib/vault";
 import {
   FEE_CAP,
   FEE_FLOOR,
@@ -46,19 +50,33 @@ import {
   swap as vaultSwap,
   type Hop,
   type PoolState,
-  type SplitPurchase,
 } from "../lib/vaultMath";
-import { applySlippage, formatStroops } from "../lib/swap";
+import { applySlippage, fieldAmount, formatStroops, parseAmount, typedAmount } from "../lib/swap";
 import { fmtFixed } from "../lib/format";
 import { limitFor } from "../lib/gravity";
 import { isPool, isRouter } from "../lib/stellar";
 import { errorMessage } from "../lib/errors";
+import { explain } from "../lib/tx-errors";
+import { useTransaction } from "../lib/useTransaction";
+import ConnectModal from "./ConnectModal";
+import TxNote from "./TxNote";
 
-type TxState =
-  | { status: "idle" }
-  | { status: "signing" }
-  | { status: "success"; hash: string }
-  | { status: "error"; error: string };
+/** One of the two payments a large purchase is split into. */
+interface Part {
+  asset: string;
+  amountIn: bigint;
+}
+
+/** What a swap is remembered by. */
+interface SwapNote {
+  /** "5 XLM" */
+  paid: string;
+  /** What it bought. */
+  symbol: string;
+  decimals: number;
+  /** Both swaps of a split purchase, on the first one: the second is still to be made. */
+  parts?: { asset: string; amountIn: string }[];
+}
 
 interface LocalQuote {
   amountIn: bigint;
@@ -77,15 +95,6 @@ const XLM_HEADROOM = 30_000_000n; // keep 3 XLM for reserves and fees on "Max"
  * own rate between the assets, which can be some 2% off the market's: 1% of the purchase, for half of it.
  */
 const SPLIT_FROM = 0.02;
-
-/** Parse a decimal string into raw units; null when it isn't a number. */
-function parseUnits(s: string, decimals: number): bigint | null {
-  const t = s.trim();
-  if (!t) return 0n;
-  if (!/^\d*\.?\d*$/.test(t) || t === ".") return null;
-  const [whole = "", frac = ""] = t.split(".");
-  return BigInt(whole || "0") * 10n ** BigInt(decimals) + BigInt((frac.padEnd(decimals, "0").slice(0, decimals)) || "0");
-}
 
 const pct = (rate: bigint) => `${(Number(rate) / 1e7).toFixed(2)}%`;
 
@@ -127,7 +136,7 @@ function useTokenBalance(token: string, account: string | null, nonce: number): 
 }
 
 export default function VaultSwap() {
-  const { publicKey, callContract } = useWallet();
+  const { publicKey, connectionType, connecting, callContract } = useWallet();
   const {
     balance: hitzBalance,
     safetyLimit,
@@ -160,7 +169,11 @@ export default function VaultSwap() {
   const [tokenOut, setTokenOut] = useState<string>(HITZ_ADDRESS);
   const inInfo = info(tokenIn);
   const outInfo = info(tokenOut);
-  const [tx, setTx] = useState<TxState>({ status: "idle" });
+  const [balanceNonce, setBalanceNonce] = useState(0);
+  const swap = useTransaction<SwapNote>("swap", () => {
+    void refreshPools();
+    void refreshProtocol().then(() => setBalanceNonce((n) => n + 1));
+  });
 
   // Registered pools and routers (the treasury, for one) are never vaulted.
   const [exempt, setExempt] = useState<{ account: string; exempt: boolean } | null>(null);
@@ -179,7 +192,7 @@ export default function VaultSwap() {
   const isExempt = exempt?.account === publicKey && exempt.exempt;
 
   // A purchase split in two: what to pay, in order, and which swap the form holds.
-  const [plan, setPlan] = useState<{ parts: SplitPurchase["parts"]; step: 0 | 1 } | null>(null);
+  const [plan, setPlan] = useState<{ parts: Part[]; step: 0 | 1 } | null>(null);
 
   const pick = (side: "in" | "out", t: string) => {
     const other = side === "in" ? tokenOut : tokenIn;
@@ -194,7 +207,7 @@ export default function VaultSwap() {
     }
     setPlan(null);
     setTyped("");
-    setTx({ status: "idle" });
+    swap.clear();
   };
 
   const flip = () => {
@@ -203,7 +216,7 @@ export default function VaultSwap() {
     setPlan(null);
     setTyped("");
     setDirection("exact-in");
-    setTx({ status: "idle" });
+    swap.clear();
   };
 
   // ─── Amounts ──────────────────────────────────────────────────────────────
@@ -217,12 +230,12 @@ export default function VaultSwap() {
     setPlan(null);
     setTyped(value);
     setDirection(side);
+    swap.clear();
   };
 
   const derived = useMemo((): { quote: LocalQuote | null; error: string | null; inStroops: bigint } => {
     const dec = direction === "exact-in" ? inInfo.decimals : outInfo.decimals;
-    const amount = parseUnits(typed, dec);
-    if (amount === null) return { quote: null, error: "Enter a number, like 12.5", inStroops: 0n };
+    const amount = parseAmount(typed, dec);
     if (amount === 0n || !states) return { quote: null, error: null, inStroops: 0n };
     try {
       let amountIn = amount;
@@ -252,7 +265,7 @@ export default function VaultSwap() {
           if (!cancelled) setChain({ key: quoteKey, out, error: null });
         })
         .catch((err) => {
-          if (!cancelled) setChain({ key: quoteKey, out: null, error: explainVaultError(err instanceof Error ? err.message : String(err)) });
+          if (!cancelled) setChain({ key: quoteKey, out: null, error: explain(err) });
         });
     }, 350);
     return () => {
@@ -274,23 +287,23 @@ export default function VaultSwap() {
   }, [drifted, readAt, refreshPools]);
 
   const amountOut = confirmedOut ?? quote?.amountOut ?? 0n;
-  const displayIn = direction === "exact-in" ? typed : inStroops > 0n ? formatStroops(inStroops, inInfo.decimals) : "";
-  const displayOut = direction === "exact-out" ? typed : amountOut > 0n ? formatStroops(amountOut, outInfo.decimals) : "";
+  const displayIn = direction === "exact-in" ? typed : inStroops > 0n ? fieldAmount(inStroops, inInfo.decimals) : "";
+  const displayOut = direction === "exact-out" ? typed : amountOut > 0n ? fieldAmount(amountOut, outInfo.decimals) : "";
 
   // ─── Balances ─────────────────────────────────────────────────────────────
-  const [balanceNonce, setBalanceNonce] = useState(0);
   const payRead = useTokenBalance(tokenIn, tokenIn === HITZ_ADDRESS ? null : publicKey, balanceNonce);
   const receiveRead = useTokenBalance(tokenOut, tokenOut === HITZ_ADDRESS ? null : publicKey, balanceNonce);
   const payBalance: bigint | null =
     tokenIn === HITZ_ADDRESS ? hitzBalance : payRead?.status === "ok" ? payRead.amount : payRead?.status === "no-trustline" ? 0n : null;
+  // An email account gets its trustline from the gateway, with the swap that needs it.
   const missingTrustline =
-    !!publicKey && publicKey.startsWith("G") && (receiveRead?.status === "no-trustline" || payRead?.status === "no-trustline");
+    connectionType === "wallet" && (receiveRead?.status === "no-trustline" || payRead?.status === "no-trustline");
   const insufficient = payBalance !== null && inStroops > payBalance;
 
   const setMax = () => {
     if (payBalance === null) return;
     const max = tokenIn === XLM_SAC ? (payBalance > XLM_HEADROOM ? payBalance - XLM_HEADROOM : 0n) : payBalance;
-    enter(max > 0n ? formatStroops(max, inInfo.decimals).replace(/,/g, "") : "", "exact-in");
+    enter(max > 0n ? fieldAmount(max, inInfo.decimals) : "", "exact-in");
   };
 
   // ─── A large purchase, in two swaps ───────────────────────────────────────
@@ -311,15 +324,15 @@ export default function VaultSwap() {
   })();
 
   const goToPart = useCallback(
-    (parts: SplitPurchase["parts"], step: 0 | 1) => {
+    (parts: Part[], step: 0 | 1) => {
       setPlan({ parts, step });
       setTokenIn(parts[step].asset);
-      setTyped(formatStroops(parts[step].amountIn, info(parts[step].asset).decimals).replace(/,/g, ""));
+      setTyped(fieldAmount(parts[step].amountIn, info(parts[step].asset).decimals));
       setDirection("exact-in");
     },
     [info]
   );
-  const payment = (p: { asset: string; amountIn: bigint }) => `${fmtFixed(p.amountIn, 2, info(p.asset).decimals)} ${info(p.asset).symbol}`;
+  const payment = (p: Part) => `${fmtFixed(p.amountIn, 2, info(p.asset).decimals)} ${info(p.asset).symbol}`;
 
   // ─── Gravity ──────────────────────────────────────────────────────────────
   const buyingHitz = tokenOut === HITZ_ADDRESS;
@@ -354,39 +367,39 @@ export default function VaultSwap() {
     vaulted === true ? "Vaulted" : crossing ? "Crossing Horizon" : heroState === "warn" ? "Near Event Horizon" : "Safe Orbit";
 
   // ─── Execute ──────────────────────────────────────────────────────────────
-  const handleSwap = useCallback(async () => {
+  const handleSwap = async () => {
     if (!publicKey || confirmedOut === null || inStroops <= 0n) return;
-    setTx({ status: "signing" });
-    try {
-      const call = await swapCall({ account: publicKey, tokenIn, tokenOut, amountIn: inStroops, expectedOut: confirmedOut, slippageBps });
-      const res = await callContract(call.contractId, call.method, call.args);
-      if (res.success && res.hash) {
-        setTx({ status: "success", hash: res.hash });
-        if (plan?.step === 0) {
-          goToPart(plan.parts, 1);
-        } else {
-          setPlan(null);
-          setTyped("");
-          setDirection("exact-in");
-        }
-        void refreshPools();
-        void refreshProtocol();
-        setBalanceNonce((n) => n + 1);
-      } else {
-        setTx({ status: "error", error: explainVaultError(res.error || "Transaction failed") });
+    const first = plan?.step === 0 ? plan.parts : null;
+    const { success } = await swap.run(
+      {
+        paid: `${formatStroops(inStroops, inInfo.decimals)} ${inInfo.symbol}`,
+        symbol: outInfo.symbol,
+        decimals: outInfo.decimals,
+        parts: first?.map(({ asset, amountIn }) => ({ asset, amountIn: amountIn.toString() })),
+      },
+      async (report) => {
+        const call = await swapCall({ account: publicKey, tokenIn, tokenOut, amountIn: inStroops, expectedOut: confirmedOut, slippageBps });
+        return callContract(call.contractId, call.method, call.args, report);
       }
-    } catch (err) {
-      setTx({ status: "error", error: explainVaultError(errorMessage(err)) });
+    );
+    if (!success) return;
+    if (first) {
+      goToPart(first, 1);
+    } else {
+      setPlan(null);
+      setTyped("");
+      setDirection("exact-in");
     }
-  }, [publicKey, confirmedOut, inStroops, tokenIn, tokenOut, slippageBps, plan, goToPart, callContract, refreshPools, refreshProtocol]);
+  };
 
+  const [connectOpen, setConnectOpen] = useState(false);
   const minOut = confirmedOut !== null ? applySlippage(confirmedOut, slippageBps) : null;
-  const busy = tx.status === "signing";
-  const ctaDisabled =
-    !publicKey || busy || !quote || confirmedOut === null || insufficient || missingTrustline || inStroops <= 0n;
+  const ctaDisabled = publicKey
+    ? !!swap.busy || !quote || confirmedOut === null || insufficient || missingTrustline || inStroops <= 0n
+    : connecting;
   const ctaLabel = (() => {
-    if (!publicKey) return "Connect to swap";
-    if (busy) return "Awaiting signature…";
+    if (!publicKey) return connecting ? "Connecting…" : "Connect to swap";
+    if (swap.busy) return swap.busy;
     if (inStroops <= 0n) return "Enter an amount";
     if (insufficient) return `Not enough ${inInfo.symbol}`;
     if (missingTrustline) return "Add the trustline first";
@@ -421,118 +434,120 @@ export default function VaultSwap() {
           </div>
         )}
 
-        <TokenField
-          label={direction === "exact-in" ? "You pay" : "You pay (est.)"}
-          token={tokenIn}
-          tokens={tokens}
-          info={info}
-          onPick={(t) => pick("in", t)}
-          value={displayIn}
-          onValue={(v) => enter(v, "exact-in")}
-          balance={payBalance}
-          onMax={publicKey && payBalance !== null && payBalance > 0n ? setMax : undefined}
-          danger={insufficient}
-        />
-
-        <div className="swap-arrow">
-          <button type="button" onClick={flip} aria-label="Swap direction" className="swap-arrow-inner" style={{ padding: 0, font: "inherit" }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <path d="M7 3v13m0 0l-4-4m4 4l4-4M17 21V8m0 0l-4 4m4-4l4 4" />
-            </svg>
-          </button>
-        </div>
-
-        <TokenField
-          label={direction === "exact-out" ? "You receive" : "You receive (est.)"}
-          token={tokenOut}
-          tokens={tokens}
-          info={info}
-          onPick={(t) => pick("out", t)}
-          value={displayOut}
-          onValue={(v) => enter(v, "exact-out")}
-          danger={crossing}
-        />
-
-        {derived.error && (
-          <div className="alert warn" style={{ marginTop: 14 }}>
-            <span className="icon">!</span>
-            <div>{derived.error}</div>
-          </div>
-        )}
-        {!states && poolsError && (
-          <div className="alert danger" style={{ marginTop: 14 }}>
-            <span className="icon">⚠</span>
-            <div style={{ wordBreak: "break-word" }}>Couldn&apos;t read the vault: {poolsError}</div>
-          </div>
-        )}
-        {confirmed?.error && (
-          <div className="alert danger" style={{ marginTop: 14 }}>
-            <span className="icon">⚠</span>
-            <div style={{ wordBreak: "break-word" }}>{confirmed.error}</div>
-          </div>
-        )}
-
-        {quote && states && (
-          <RoutePanel quote={quote} states={states} info={info} tokenIn={tokenIn} tokenOut={tokenOut} confirmedOut={confirmedOut} />
-        )}
-
-        {offer && (
-          <div className="alert info" style={{ marginTop: 14 }}>
-            <span className="icon">⬡</span>
-            <div>
-              <strong>Get {(offer.gain * 100).toFixed(1)}% more HITZ by splitting this.</strong> Pay {payment(offer.parts[0])}, then{" "}
-              {payment(offer.parts[1])}, instead of {payment({ asset: tokenIn, amountIn: inStroops })} at once. Two smaller swaps through two pools
-              pay a lower fee. You sign each one.
-              {covered === false && <> This account would need to hold both payments first.</>}
-              {covered && (
-                <button
-                  type="button"
-                  className="btn ghost btn-sm"
-                  style={{ marginTop: 10 }}
-                  onClick={() => {
-                    setTx({ status: "idle" });
-                    goToPart(offer.parts, 0);
-                  }}
-                >
-                  Split in two swaps
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-        {plan && (
-          <div className="alert info" style={{ marginTop: 14 }}>
-            <span className="icon">⬡</span>
-            <div>
-              <strong>Swap {plan.step + 1} of 2.</strong>{" "}
-              {plan.step === 0
-                ? `After this one, the form fills in the second: ${payment(plan.parts[1])}.`
-                : "The first one is done. This one completes the purchase."}
-            </div>
-          </div>
-        )}
-
-        <div style={{ marginTop: 14 }} className="slippage">
-          <div className="slippage-head">
-            <span className="lbl">Slippage tolerance</span>
-            <span className="val">{(slippageBps / 100).toFixed(2)}%</span>
-          </div>
-          <input
-            type="range"
-            aria-label="Slippage tolerance"
-            aria-valuetext={`${(slippageBps / 100).toFixed(2)}%`}
-            min={10}
-            max={300}
-            step={10}
-            value={slippageBps}
-            onChange={(e) => setSlippageBps(Number(e.target.value))}
+        <fieldset disabled={!!swap.busy} className="min-w-0 transition-opacity disabled:opacity-60">
+          <TokenField
+            label={direction === "exact-in" ? "You pay" : "You pay (est.)"}
+            token={tokenIn}
+            tokens={tokens}
+            info={info}
+            onPick={(t) => pick("in", t)}
+            value={displayIn}
+            onValue={(v) => enter(v, "exact-in")}
+            balance={payBalance}
+            onMax={publicKey && payBalance !== null && payBalance > 0n ? setMax : undefined}
+            danger={insufficient}
           />
-          <div className="slippage-ticks">
-            <span>0.10%</span>
-            <span>1.50%</span>
-            <span>3.00%</span>
+
+          <div className="swap-arrow">
+            <button type="button" onClick={flip} aria-label="Swap direction" className="swap-arrow-inner" style={{ padding: 0, font: "inherit" }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M7 3v13m0 0l-4-4m4 4l4-4M17 21V8m0 0l-4 4m4-4l4 4" />
+              </svg>
+            </button>
           </div>
-        </div>
+
+          <TokenField
+            label={direction === "exact-out" ? "You receive" : "You receive (est.)"}
+            token={tokenOut}
+            tokens={tokens}
+            info={info}
+            onPick={(t) => pick("out", t)}
+            value={displayOut}
+            onValue={(v) => enter(v, "exact-out")}
+            danger={crossing}
+          />
+
+          {derived.error && (
+            <div className="alert warn" style={{ marginTop: 14 }}>
+              <span className="icon">!</span>
+              <div>{derived.error}</div>
+            </div>
+          )}
+          {!states && poolsError && (
+            <div className="alert danger" style={{ marginTop: 14 }}>
+              <span className="icon">⚠</span>
+              <div style={{ wordBreak: "break-word" }}>Couldn&apos;t read the vault: {poolsError}</div>
+            </div>
+          )}
+          {confirmed?.error && (
+            <div className="alert danger" style={{ marginTop: 14 }}>
+              <span className="icon">⚠</span>
+              <div style={{ wordBreak: "break-word" }}>{confirmed.error}</div>
+            </div>
+          )}
+
+          {quote && states && (
+            <RoutePanel quote={quote} states={states} info={info} tokenIn={tokenIn} tokenOut={tokenOut} confirmedOut={confirmedOut} />
+          )}
+
+          {offer && (
+            <div className="alert info" style={{ marginTop: 14 }}>
+              <span className="icon">⬡</span>
+              <div>
+                <strong>Get {(offer.gain * 100).toFixed(1)}% more HITZ by splitting this.</strong> Pay {payment(offer.parts[0])}, then{" "}
+                {payment(offer.parts[1])}, instead of {payment({ asset: tokenIn, amountIn: inStroops })} at once. Two smaller swaps through two pools
+                pay a lower fee. You sign each one.
+                {covered === false && <> This account would need to hold both payments first.</>}
+                {covered && (
+                  <button
+                    type="button"
+                    className="btn ghost btn-sm"
+                    style={{ marginTop: 10 }}
+                    onClick={() => {
+                      swap.clear();
+                      goToPart(offer.parts, 0);
+                    }}
+                  >
+                    Split in two swaps
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {plan && (
+            <div className="alert info" style={{ marginTop: 14 }}>
+              <span className="icon">⬡</span>
+              <div>
+                <strong>Swap {plan.step + 1} of 2.</strong>{" "}
+                {plan.step === 0
+                  ? `After this one, the form fills in the second: ${payment(plan.parts[1])}.`
+                  : "The first one is done. This one completes the purchase."}
+              </div>
+            </div>
+          )}
+
+          <div style={{ marginTop: 14 }} className="slippage">
+            <div className="slippage-head">
+              <span className="lbl">Slippage tolerance</span>
+              <span className="val">{(slippageBps / 100).toFixed(2)}%</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Slippage tolerance"
+              aria-valuetext={`${(slippageBps / 100).toFixed(2)}%`}
+              min={10}
+              max={300}
+              step={10}
+              value={slippageBps}
+              onChange={(e) => setSlippageBps(Number(e.target.value))}
+            />
+            <div className="slippage-ticks">
+              <span>0.10%</span>
+              <span>1.50%</span>
+              <span>3.00%</span>
+            </div>
+          </div>
+        </fieldset>
 
         {buying && (
           <div className="pressure-detail">
@@ -598,33 +613,50 @@ export default function VaultSwap() {
         )}
 
         <div style={{ marginTop: 16 }}>
-          <button onClick={handleSwap} disabled={ctaDisabled} className={`btn ${crossing ? "danger" : "primary"}`}>
+          <button
+            onClick={publicKey ? handleSwap : () => setConnectOpen(true)}
+            disabled={ctaDisabled}
+            className={`btn ${crossing ? "danger" : "primary"}`}
+          >
             {ctaLabel}
           </button>
         </div>
 
-        {tx.status === "success" && (
-          <div className="alert info" style={{ marginTop: 14 }}>
-            <span className="icon">✓</span>
-            <div>
-              Swap confirmed ·{" "}
-              <a
-                href={`https://stellar.expert/explorer/public/tx/${tx.hash}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: "var(--accent)", textDecoration: "underline" }}
-              >
-                view tx
-              </a>
-            </div>
-          </div>
-        )}
-        {tx.status === "error" && (
-          <div className="alert danger" style={{ marginTop: 14 }}>
-            <span className="icon">⚠</span>
-            <div style={{ wordBreak: "break-word" }}>{tx.error}</div>
-          </div>
-        )}
+        <TxNote
+          of={swap}
+          doing={({ paid, symbol }) => `Swapping ${paid} for ${symbol}`}
+          done={({ paid, symbol, decimals, parts }, { returned }) => (
+            <>
+              You swapped {paid} for {returned && `${formatStroops(BigInt(returned), decimals)} `}
+              {symbol}.
+              {vaulted === true && (
+                <>
+                  {" "}
+                  Your account is vaulted:{" "}
+                  <Link href="/vault/" className="text-accent underline">
+                    sell some HITZ
+                  </Link>{" "}
+                  to free it.
+                </>
+              )}
+              {parts && !plan && (
+                <>
+                  {" "}
+                  The second swap of this purchase is still to be made.{" "}
+                  <button
+                    type="button"
+                    className="btn ghost btn-sm"
+                    style={{ marginBlock: 10 }}
+                    onClick={() => goToPart(parts.map(({ asset, amountIn }) => ({ asset, amountIn: BigInt(amountIn) })), 1)}
+                  >
+                    Fill it in
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        />
+        {connectOpen && <ConnectModal onClose={() => setConnectOpen(false)} />}
       </div>
     </div>
   );
@@ -775,7 +807,7 @@ function TokenField({
         <input
           className="token-input"
           value={value}
-          onChange={(e) => onValue(e.target.value.replace(/,/g, ""))}
+          onChange={(e) => onValue(typedAmount(e.target.value, ti.decimals))}
           placeholder="0.00"
           inputMode="decimal"
         />

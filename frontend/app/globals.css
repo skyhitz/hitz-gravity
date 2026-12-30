@@ -134,6 +134,9 @@ input { color: var(--foreground); }
   50%      { opacity: 1; }
 }
 
+/* A page behind a dialog (components/Dialog.tsx) stands still. */
+html:has(dialog[open]) { overflow: hidden; }
+
 /* The sign-in sheet: up from the bottom edge on a phone, a card above that. */
 .sheet { animation: sheetUp 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 @keyframes sheetUp { from { transform: translateY(100%); } }
@@ -318,11 +321,14 @@ input { color: var(--foreground); }
 .swap-intro { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 0 0 16px; }
 
 .max-btn {
-  margin-left: 8px; padding: 1px 8px; border-radius: 999px;
+  position: relative;
+  margin-left: 8px; padding: 2px 10px; border-radius: 999px;
   border: 1px solid rgba(10,132,255,0.3); background: rgba(10,132,255,0.1);
-  color: var(--accent); font: inherit; font-size: 9px;
+  color: var(--accent); font: inherit; font-size: 10px;
   text-transform: uppercase; letter-spacing: 0.1em; cursor: pointer;
 }
+/* As much around it as a thumb needs. */
+.max-btn::after { content: ''; position: absolute; inset: -13px -10px; }
 
 .token-menu {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 50;
@@ -428,6 +434,7 @@ input { color: var(--foreground); }
 .alert.danger { background: rgba(255,69,58,0.08);  border: 1px solid rgba(255,69,58,0.25);  color: rgba(255,69,58,0.95); }
 .alert.warn   { background: rgba(255,159,10,0.08); border: 1px solid rgba(255,159,10,0.25); color: rgba(255,159,10,0.95); }
 .alert.info   { background: rgba(10,132,255,0.06); border: 1px solid rgba(10,132,255,0.2);  color: rgba(255,255,255,0.85); }
+.alert.plain  { background: var(--bg-2);           border: 1px solid var(--border);           color: rgba(255,255,255,0.85); }
 
 /* ─── Primary buttons ───────────────────────────────────────────────────── */
 

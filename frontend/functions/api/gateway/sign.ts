@@ -1,22 +1,24 @@
-// POST /api/gateway/execute
+// POST /api/gateway/sign
 //
 //   body: { contractId, method, argsXdr: string[] }  (argsXdr[] are base64 ScVal)
 //   cookie: the email session (_lib/session.ts)
-//   → { hash } on success
+//   → { xdr } on success: the signed transaction, for the page to send
 //
 // The custodial-action endpoint. For an email-authenticated user:
 //   1. Authenticate via session cookie.
 //   2. Derive the user's keypair from session.email (never trust the
-//      client-supplied publicKey — derive fresh and use that).
+//      client-supplied publicKey: derive fresh and use that).
 //   3. Check the call against the gateway policy: a transfer of the
 //      account's own HITZ, XLM or USDC, or a vault swap of its own funds.
 //      Anything else is refused (_lib/gateway-policy.ts).
-//   4. Limit the account's attempts, then run it with the derived key as
+//   4. Limit the account's attempts, then sign it with the derived key as
 //      source, wrapped in a fee bump signed by the sponsor (_lib/stellar.ts).
 //      The day's total of sponsored transactions is charged there, once the
 //      call has simulated successfully.
 //
-// No per-tx confirmation UI — that's the whole point of the gas station.
+// Nothing is sent from here: why is in signSponsoredCall.
+//
+// No per-tx confirmation UI: that's the whole point of the gas station.
 // Wallet users hit their own sign flow client-side; they never touch this.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
@@ -26,7 +28,7 @@ import { badRequest, clientIp, json, readJson, serverError, tooManyRequests, una
 import { executeLimits } from "../../_lib/limits";
 import { hit } from "../../_lib/rate-limit";
 import { readSession } from "../../_lib/session";
-import { GatewayError, runSponsoredContractCall } from "../../_lib/stellar";
+import { GatewayError, signSponsoredCall } from "../../_lib/stellar";
 import { VAULT_ID } from "../../_lib/vault-api";
 import type { Env } from "../../_lib/types";
 
@@ -42,7 +44,7 @@ const MAX_ARG_LENGTH = 512;
 
 export async function POST(request: Request, env: Env): Promise<Response> {
   const session = await readSession(request, env);
-  if (!session) return unauthorized("no session");
+  if (!session) return unauthorized("You've been signed out. Sign in with your email again.");
 
   const body = await readJson<Body>(request);
   if (!body) return badRequest("invalid body");
@@ -60,13 +62,13 @@ export async function POST(request: Request, env: Env): Promise<Response> {
     return badRequest("argsXdr must be string[]");
   }
 
-  // Derive the keypair fresh from the session email — never trust any
+  // Derive the keypair fresh from the session email: never trust any
   // client-supplied pubkey. The session.publicKey is only informational.
   let userKp;
   try {
     userKp = await deriveKeypair(session.email, env.MASTER_SECRET);
   } catch (err) {
-    return serverError("execute", err);
+    return serverError("sign", err);
   }
 
   // Only the calls an email account may make, moving only its own funds.
@@ -89,7 +91,7 @@ export async function POST(request: Request, env: Env): Promise<Response> {
   if (!verdict.ok) return tooManyRequests(verdict.retryAfter);
 
   try {
-    const res = await runSponsoredContractCall(env, {
+    const xdr = await signSponsoredCall(env, {
       userKp,
       email: session.email,
       contractId: body.contractId,
@@ -99,13 +101,14 @@ export async function POST(request: Request, env: Env): Promise<Response> {
       policy,
       ip: clientIp(request),
     });
-    return json({ hash: res.hash });
+    return json({ xdr });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (err instanceof GatewayError) return json({ error: msg }, { status: err.status });
-    // 400 on user-triggered failures (contract rejection on chain); 500 on
-    // infrastructure. We classify by the message prefix we control.
-    if (msg.startsWith("tx ")) return json({ error: msg }, { status: 400 });
-    return serverError("execute", err);
+    if (err instanceof GatewayError) return json({ error: err.message }, { status: err.status });
+    return serverError("sign", err);
   }
+}
+
+/** POST /api/gateway/execute, which pages opened before this endpoint existed still call: it sent the transaction itself. */
+export async function POST_EXECUTE(): Promise<Response> {
+  return json({ error: "This page is from before an update. Reload it, then try again." }, { status: 410 });
 }
