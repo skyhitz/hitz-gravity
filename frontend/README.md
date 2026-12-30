@@ -744,15 +744,14 @@ dropped the whole page, the next load still finishes connecting, but a
 signature is lost with the page: it then says that nothing was sent. A
 connection lasts 7 days.
 
-The relay only takes a site with a Project ID. To set it up:
-
-1. Create a project at [dashboard.walletconnect.com](https://dashboard.walletconnect.com/).
-2. Allow the domain `skyhitz.io` there (Configurations → Domains). The ID is
-   public, and this is what keeps other sites from using it.
-3. Put the ID in `PROJECT_ID` in `app/lib/wallet-app.ts`.
-
-While `PROJECT_ID` is empty the two apps aren't offered, and a phone shows
-the wallets that work without them.
+The relay only takes a site with a Project ID, and only from the domains its
+project allows. Ours is `PROJECT_ID` in `app/lib/wallet-app.ts`. It is public:
+what keeps other sites from using it is the list of domains at
+[dashboard.walletconnect.com](https://dashboard.walletconnect.com/)
+(Configurations → Domains), which has `skyhitz.io` alone. A site at another
+address needs its domain on that list. `localhost` works without. With an empty
+`PROJECT_ID` the two apps aren't offered, and a phone shows the wallets that
+work without them.
 
 WalletConnect's library has a licence of its own, not an open-source one: free
 up to 500 monthly active users and 2.5 million requests a month, a commercial

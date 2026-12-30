@@ -21,11 +21,11 @@ import { PENDING_APP, PHONE_APPS, WALLETS, isPhone, type PhoneApp } from "./wall
 
 /**
  * The site's Project ID at dashboard.walletconnect.com. Every visitor can read
- * it and it is no secret: the list of allowed domains in that dashboard keeps
- * other sites from using it. The relay turns away a site without one, so while
- * this is empty the apps aren't offered.
+ * it and it is no secret: the list of allowed domains in that dashboard, which is
+ * skyhitz.io, keeps other sites from using it. The relay turns away a site
+ * without one, so while this is empty the apps aren't offered.
  */
-export const PROJECT_ID: string = "";
+export const PROJECT_ID: string = "40b402c09519a58563dab6d282f2b368";
 
 /**
  * WalletConnect's relay, and the page that vouches to the app for which site
