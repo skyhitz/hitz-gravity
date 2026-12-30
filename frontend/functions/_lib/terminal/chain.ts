@@ -1,11 +1,12 @@
 // The terminal's view of the chain for payments (checkout.ts's Chain), on the vault API: build the
-// payment swap, relay it, read it back. Not run in Node tests (vault-api.ts is bundled by Wrangler);
-// checkout.ts is tested against a fake of this interface.
+// payment swap, send it, read it back. checkout.ts is tested against a fake of this interface, and what
+// this file reads out of real transactions in tests/sending.test.mjs.
 
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { ApiError, buildSwap, hitzView, rpcServer, submitTransaction, usdPrices, vaultCallOf, VAULT_ID } from "../vault-api";
+import { sendAndFollow } from "../../../app/lib/send.ts";
+import { ApiError, buildSwap, hitzView, rpcServer, SUBMIT_WAIT_S, upstream, usdPrices, vaultCallOf, VAULT_ID } from "../vault-api";
 import type { Env } from "../types";
-import { CheckoutError, type Chain, type PaidTx } from "./checkout.ts";
+import { CheckoutError, type Chain, type PaidTx, type SwapCall } from "./checkout.ts";
 import type { PayAsset } from "./plans.ts";
 import type { Market } from "./routes.ts";
 
@@ -17,14 +18,20 @@ const PRICE_FRESH_MS = 15 * 60_000;
 
 let treasuryCache: { at: number; address: string } | null = null;
 
+/** The vault swap in a transaction, if that is all there is in it. */
+function swapOf(tx: StellarSdk.Transaction): SwapCall | null {
+  const call = vaultCallOf(tx);
+  if (!call || call.method !== "swap" || call.args.length !== 6) return null;
+  const [from, to, tokenIn, tokenOut, amountIn, minOut] = call.args.map((a) => StellarSdk.scValToNative(a));
+  return { from: String(from), to: String(to), tokenIn: String(tokenIn), tokenOut: String(tokenOut), amountIn: BigInt(amountIn as bigint), minOut: BigInt(minOut as bigint) };
+}
+
 export function liveChain(env: Env, market: Market | null): Chain {
   const passphrase = env.NETWORK_PASSPHRASE;
   const contractOf = (asset: PayAsset) =>
     asset === "XLM" ? StellarSdk.Asset.native().contractId(passphrase) : new StellarSdk.Asset("USDC", env.USDC_ISSUER).contractId(passphrase);
-  const inner = (xdr: string) => {
-    const tx = StellarSdk.TransactionBuilder.fromXDR(xdr, passphrase);
-    return tx instanceof StellarSdk.FeeBumpTransaction ? tx.innerTransaction : tx;
-  };
+  const read = (envelope: string | StellarSdk.xdr.TransactionEnvelope) => StellarSdk.TransactionBuilder.fromXDR(envelope, passphrase);
+  const inner = (tx: ReturnType<typeof read>) => (tx instanceof StellarSdk.FeeBumpTransaction ? tx.innerTransaction : tx);
 
   return {
     vaultId: VAULT_ID,
@@ -55,7 +62,7 @@ export function liveChain(env: Env, market: Market | null): Chain {
 
     async buildSwap({ account, sell, amount, to }) {
       const r = await buildSwap(env, { account, sell, buy: "HITZ", amount, to, slippage_bps: SLIPPAGE_BPS, valid_for: VALID_FOR_S });
-      const tx = inner(r.xdr) as StellarSdk.Transaction;
+      const tx = inner(read(r.xdr));
       const call = vaultCallOf(tx);
       if (!call) throw new ApiError(502, "upstream_unavailable", "The payment swap could not be built.");
       return {
@@ -67,39 +74,28 @@ export function liveChain(env: Env, market: Market | null): Chain {
       };
     },
 
-    async submit(xdr) {
-      const r = await submitTransaction(env, xdr);
-      return { hash: r.hash };
-    },
-
-    hashOf(xdr) {
+    open(xdr) {
       try {
-        return inner(xdr).hash().toString("hex");
+        const tx = inner(read(xdr));
+        return { hash: tx.hash().toString("hex"), call: swapOf(tx) };
       } catch {
         throw new CheckoutError(400, "invalid_xdr", "xdr is not a Stellar transaction envelope.");
       }
     },
 
+    submit: (xdr) => sendAndFollow(rpcServer(env), read(xdr), SUBMIT_WAIT_S),
+
     async readTx(hash): Promise<PaidTx | null> {
-      const res = await rpcServer(env).getTransaction(hash);
+      const res = await upstream("reading the payment", () => rpcServer(env).getTransaction(hash));
       if (res.status === "NOT_FOUND") return null;
-      const envelope = res.envelopeXdr;
-      const tx =
-        envelope.switch().name === "envelopeTypeTxFeeBump"
-          ? new StellarSdk.FeeBumpTransaction(envelope, passphrase).innerTransaction
-          : new StellarSdk.Transaction(envelope, passphrase);
-      const call = vaultCallOf(tx);
-      let swap: PaidTx["call"] = null;
-      if (call && call.method === "swap" && call.args.length === 6) {
-        const [from, to, tokenIn, tokenOut, amountIn, minOut] = call.args.map((a) => StellarSdk.scValToNative(a));
-        swap = { from: String(from), to: String(to), tokenIn: String(tokenIn), tokenOut: String(tokenOut), amountIn: BigInt(amountIn as bigint), minOut: BigInt(minOut as bigint) };
-      }
+      const tx = read(res.envelopeXdr);
       const ok = res.status === "SUCCESS";
       return {
-        hash,
+        // Not the hash it was asked for by: one payment under two names would pay for two checkouts.
+        hash: tx.hash().toString("hex"),
         status: ok ? "SUCCESS" : "FAILED",
         closedAt: Number(res.createdAt) * 1000,
-        call: swap,
+        call: swapOf(inner(tx)),
         bought: ok && res.returnValue ? BigInt(StellarSdk.scValToNative(res.returnValue) as bigint) : null,
       };
     },

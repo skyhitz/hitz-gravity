@@ -108,7 +108,7 @@ test("signing out ends every copy of the session, and only that session", async 
   await laptop.post("/api/auth/logout");
   assert.equal(laptop.cookies.has(SESSION), false);
   assert.equal((await copy.get("/api/auth/me")).status, 401);
-  assert.equal((await copy.post("/api/gateway/execute", {})).status, 401);
+  assert.equal((await copy.post("/api/gateway/sign", {})).status, 401);
   assert.equal((await phone.get("/api/auth/me")).status, 200);
 });
 
@@ -133,7 +133,7 @@ test("a session without an id, which could never be signed out, is no session", 
 
 test("another site can't make a visitor's browser use the gateway", async () => {
   const w = await deploy();
-  const paths = ["auth/login", "auth/verify", "auth/logout", "gateway/execute", "gateway/notify", "gateway/resolve", "admin/legacy-reparation"];
+  const paths = ["auth/login", "auth/verify", "auth/logout", "gateway/sign", "gateway/notify", "gateway/resolve", "admin/legacy-reparation"];
   const from = [{ Origin: "https://evil.example" }, { Origin: "https://docs.skyhitz.io" }, { Origin: "http://skyhitz.io" }, { Origin: "null" }, { "Sec-Fetch-Site": "cross-site" }, { "Sec-Fetch-Site": "same-site" }];
   for (const headers of from) {
     for (const path of paths) {

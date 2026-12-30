@@ -2,7 +2,7 @@
 // for: moving the account's own HITZ, XLM or USDC, and swapping its own funds
 // in the Sovereign Vault. Nothing else.
 //
-// The sponsor pays for whatever `execute` sends, so it sends only what an
+// The sponsor pays for whatever the gateway signs, so it signs only what an
 // email account needs. Signing any contract and any method would let every
 // signed-in caller spend the sponsor's XLM on calls of their own choosing.
 //

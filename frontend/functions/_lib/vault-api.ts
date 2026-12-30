@@ -13,6 +13,8 @@
 
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { limitFor, minimumToRelease } from "../../app/lib/gravity";
+import { reason, resultCode, sendAndFollow } from "../../app/lib/send.ts";
+import { simulationError } from "../../app/lib/sim-error.ts";
 import {
   inputForOutput,
   poolsFromStates,
@@ -40,7 +42,8 @@ const MIN_VALID_FOR_S = 30;
 const MAX_VALID_FOR_S = 3_600;
 /** Mainnet base reserve: each account entry and subentry locks 0.5 XLM. */
 const BASE_RESERVE = 5_000_000n;
-const SUBMIT_WAIT_S = 25;
+/** How long a request that sends a transaction waits for what becomes of it. */
+export const SUBMIT_WAIT_S = 25;
 
 // ─── Errors ──────────────────────────────────────────────────────────────────
 
@@ -61,7 +64,7 @@ class ViewError extends Error {}
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-async function upstream<T>(what: string, fn: () => Promise<T>): Promise<T> {
+export async function upstream<T>(what: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
@@ -194,7 +197,7 @@ async function view(
     .setTimeout(30)
     .build();
   const sim = await upstream(`reading ${method}`, () => rpcServer(env).simulateTransaction(tx));
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new ViewError(sim.error);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new ViewError(simulationError(StellarSdk, sim));
   if (!StellarSdk.rpc.Api.isSimulationSuccess(sim) || !sim.result) {
     throw new ApiError(502, "upstream_unavailable", `${method} returned no result`);
   }
@@ -802,7 +805,7 @@ async function buildRestore(
     .setTimeout(DEFAULT_VALID_FOR_S)
     .build();
   const sim = await upstream("simulating the restore", () => server.simulateTransaction(draft));
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw explainFailure(sim.error);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw explainFailure(simulationError(StellarSdk, sim));
   return StellarSdk.rpc.assembleTransaction(draft, sim).build().toXDR();
 }
 
@@ -868,7 +871,7 @@ export async function buildSwap(env: Env, input: SwapInput) {
     accountChecks(env, q, account, recipient),
   ]);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    const failure = explainFailure(sim.error, q.sell, q.buy);
+    const failure = explainFailure(simulationError(StellarSdk, sim), q.sell, q.buy);
     throw new ApiError(failure.status, failure.code, failure.message, { ...failure.details, warnings: checks.warnings });
   }
   if (StellarSdk.rpc.Api.isSimulationRestore(sim)) {
@@ -945,26 +948,6 @@ async function describeSwapCall(env: Env, call: VaultCall, returnValue?: Stellar
 
 const explorerTx = (hash: string) => `https://stellar.expert/explorer/public/tx/${hash}`;
 
-/** `txBadSeq`, `txFailed (invokeHostFunctionTrapped)`, …; null when unreadable. */
-function resultCode(result: StellarSdk.xdr.TransactionResult | undefined): string | null {
-  if (!result) return null;
-  try {
-    const inner = result.result();
-    let code: string = inner.switch().name;
-    let results = code === "txFailed" ? inner.results() : null;
-    if (code === "txFeeBumpInnerFailed") {
-      const nested = inner.innerResultPair().result().result();
-      code = `txFeeBumpInnerFailed/${nested.switch().name}`;
-      results = nested.switch().name === "txFailed" ? nested.results() : null;
-    }
-    const op = results?.[0];
-    const opCode = op ? (op.switch().name === "opInner" ? op.tr().value().switch().name : op.switch().name) : null;
-    return opCode ? `${code} (${opCode})` : code;
-  } catch {
-    return null;
-  }
-}
-
 const REJECTIONS: Record<string, string> = {
   txBadSeq: "The account's sequence number moved since this transaction was built (another transaction from it landed first). Build a new one.",
   txTooLate: "The transaction expired. Build a new one and sign it before valid_until.",
@@ -997,45 +980,39 @@ export async function submitTransaction(env: Env, input: unknown) {
     throw new ApiError(400, "unsigned", "The transaction isn't signed. Sign it with the source account's key first.");
   }
 
-  const server = rpcServer(env);
-  const sent = await upstream("submitting", () => server.sendTransaction(parsed));
-  const hash = sent.hash;
-  if (sent.status === "TRY_AGAIN_LATER") {
-    throw new ApiError(503, "try_again_later", "The network asked to resubmit in a few seconds.", { hash });
-  }
-  if (sent.status === "ERROR") {
-    const code = resultCode(sent.errorResult) ?? "rejected";
-    const base = code.replace(/^txFeeBumpInnerFailed\//, "").split(" ")[0];
-    throw new ApiError(422, "rejected", REJECTIONS[base] ?? `The network rejected the transaction: ${code}.`, {
-      hash,
-      result_code: code,
-    });
-  }
-
-  // PENDING or DUPLICATE: follow it to a final status.
-  for (let i = 0; i < SUBMIT_WAIT_S; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const res = await upstream("following the transaction", () => server.getTransaction(hash));
-    if (res.status === "NOT_FOUND") continue;
-    if (res.status === "SUCCESS") {
+  const outcome = await sendAndFollow(rpcServer(env), parsed, SUBMIT_WAIT_S);
+  const { hash } = outcome;
+  switch (outcome.status) {
+    case "SUCCESS":
       return {
         status: "SUCCESS" as const,
         hash,
-        ledger: res.ledger,
+        ledger: outcome.seen.ledger,
         explorer: explorerTx(hash),
-        ...(call ? { call: await describeSwapCall(env, call, res.returnValue) } : { call: { method: "restoreFootprint" } }),
+        // It went through whether or not the details can be read.
+        call: call ? await describeSwapCall(env, call, outcome.seen.returnValue).catch(() => ({ method: call.method })) : { method: "restoreFootprint" },
       };
+    case "FAILED": {
+      const code = outcome.code ?? "txFailed";
+      throw new ApiError(422, "failed", `The transaction was included but failed (${code}); the network fee was charged.`, {
+        status: "FAILED",
+        hash,
+        ledger: outcome.seen.ledger,
+        result_code: code,
+        explorer: explorerTx(hash),
+      });
     }
-    const code = resultCode(res.resultXdr) ?? "txFailed";
-    throw new ApiError(422, "failed", `The transaction was included but failed (${code}); the network fee was charged.`, {
-      status: "FAILED",
-      hash,
-      ledger: res.ledger,
-      result_code: code,
-      explorer: explorerTx(hash),
-    });
+    case "REJECTED":
+    case "EXPIRED": {
+      const code = outcome.status === "EXPIRED" ? "txTooLate" : (outcome.code ?? "rejected");
+      throw new ApiError(422, "rejected", REJECTIONS[reason(code)] ?? `The network rejected the transaction: ${code}.`, { hash, result_code: code });
+    }
+    case "UNKNOWN":
+      if (!outcome.accepted) {
+        throw new ApiError(503, "try_again_later", "The network hasn't taken it yet. Submit the same transaction again in a few seconds: it can only go through once.", { hash });
+      }
+      return { status: "PENDING" as const, hash, explorer: explorerTx(hash), next: `Check GET ${env.APP_URL}/api/v1/tx?hash=${hash}` };
   }
-  return { status: "PENDING" as const, hash, explorer: explorerTx(hash), next: `Check GET ${env.APP_URL}/api/v1/tx?hash=${hash}` };
 }
 
 export async function transactionStatus(env: Env, input: unknown) {

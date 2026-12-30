@@ -6,6 +6,8 @@
  */
 
 import { SITE_URL } from "./site.ts";
+import type { Sent } from "./stellar.ts";
+import { resultOf, type TxResult } from "./tx-errors.ts";
 
 /** The page's words that a build script reads too (components/terminal/TerminalApp.tsx shows them). */
 export const TERMINAL_HEADLINE = "HITZ Terminal: XLM's line of least resistance, with live market, leverage and on-chain flow data";
@@ -118,8 +120,13 @@ export class TerminalError extends Error {
   }
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
-  const r = await call<T>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function post<T>(path: string, body: unknown, answerMs = 60_000): Promise<T> {
+  const r = await call<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(answerMs),
+  });
   if (r.status >= 400) throw new TerminalError(r.status, r.body.code ?? "error", r.body.error ?? `HTTP ${r.status}`);
   return r.body;
 }
@@ -172,7 +179,53 @@ export interface Confirmed {
 }
 
 export const startCheckout = (plan: PlanId, periods: number, asset: "USDC" | "XLM") => post<Checkout>("/checkout", { plan, periods, asset });
-export const confirmCheckout = (id: string, proof: { xdr?: string; tx_hash?: string }) => post<Confirmed>("/checkout/confirm", { id, ...proof });
+
+/** The server waits up to 25 seconds for a payment before it answers. */
+const CONFIRM_MS = 45_000;
+/** Without an answer for this long, and at least this many times in a row, nobody can say what became of it. */
+const SILENCE_S = 90;
+const SILENT_TIMES = 3;
+/** The longest a checkout can be paid. */
+const LONGEST_S = 600;
+/** The server's noes to a payment. Anything else leaves it open: a server in trouble, a sign-in that ended, too many requests. */
+const ABOUT_THE_PAYMENT = [400, 402, 404, 409, 422];
+
+/**
+ * Hands the server a checkout's signed payment, and asks until Stellar has decided. The server sends it: it
+ * knows about the payment from then on, so the plan starts even when this page is gone by the time it lands.
+ * Asking again with the same payment is safe: it goes through once.
+ */
+export async function payCheckout({ checkout, xdr, hash, validUntil }: Sent): Promise<TxResult> {
+  const start = Date.now() / 1000;
+  // From now, not from its validity alone: this clock and the network's can be minutes apart.
+  const giveUpAt = start + Math.min(Math.max(validUntil - start, 0), LONGEST_S) + SILENCE_S;
+  let heardAt = start;
+  let silence = 0;
+  for (let looks = 1; ; looks++) {
+    try {
+      const r = await post<Confirmed>("/checkout/confirm", { id: checkout, xdr }, CONFIRM_MS);
+      if (r.status === "paid") return { success: true, hash };
+      if (r.status === "expired") return resultOf({ status: "EXPIRED", hash }, false);
+      silence = 0;
+    } catch (err) {
+      const { status, code, message } = err as TerminalError;
+      if (ABOUT_THE_PAYMENT.includes(status) && code !== "bad_response") return { success: false, error: message };
+      silence += 1;
+    }
+    const now = Date.now() / 1000;
+    if (!silence) heardAt = now;
+    if (silence ? silence >= SILENT_TIMES && now > heardAt + SILENCE_S : now > giveUpAt) {
+      return {
+        success: false,
+        hash,
+        unsure: true,
+        error: "Nobody can say yet whether your payment went through. Don't pay again before you know: if it did, your plan starts by itself within minutes.",
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, looks < 10 ? 3000 : 12_000));
+  }
+}
+
 export const createKey = (label: string) => post<{ key: string; prefix: string; label: string | null }>("/keys", { label });
 export const revokeKey = (prefix: string) => post<{ revoked: string }>("/keys/revoke", { prefix });
 export const createWebhook = (url: string, format: string) => post<{ id: string; secret: string }>("/webhooks", { url, format });

@@ -56,6 +56,11 @@ export async function pendingCheckouts(db: D1Database, sinceMs: number, limit = 
   return results ?? [];
 }
 
+/** The transaction that pays a checkout, when it isn't the one the checkout was built with. */
+export async function setCheckoutTx(db: D1Database, id: string, txHash: string): Promise<void> {
+  await db.prepare("UPDATE terminal_checkouts SET tx_hash = ?2 WHERE id = ?1 AND status = 'pending'").bind(id, txHash).run();
+}
+
 export async function markExpired(db: D1Database, id: string): Promise<void> {
   await db.prepare("UPDATE terminal_checkouts SET status = 'expired' WHERE id = ?1 AND status = 'pending'").bind(id).run();
 }

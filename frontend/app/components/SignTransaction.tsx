@@ -11,16 +11,16 @@
  * need first, so a link from a stranger can't get anything else signed here.
  */
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import * as StellarSdk from "@stellar/stellar-sdk";
+import TxNote from "./TxNote";
 import WalletButton from "./WalletButton";
 import { useWallet } from "../contexts/WalletContext";
-import { apiBase } from "../lib/api";
-import { errorMessage } from "../lib/errors";
-import { NETWORK_PASSPHRASE } from "../lib/stellar";
+import { NETWORK_PASSPHRASE, sendSigned } from "../lib/stellar";
 import { formatStroops } from "../lib/swap";
 import { getTokenInfo, type TokenInfo } from "../lib/tokens";
+import { useTransaction } from "../lib/useTransaction";
 import { HITZ_ADDRESS, VAULT_ID, quoteOnChain, readPools } from "../lib/vault";
 
 type Parsed =
@@ -103,23 +103,24 @@ function onHashChange(notify: () => void): () => void {
 const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 const units = (v: bigint, decimals = 7) => formatStroops(v, decimals);
 
-interface SubmitResult {
-  status: string;
-  hash?: string;
-  explorer?: string;
-  call?: { bought?: { amount: string; asset: string } };
+/** What was signed here, to say afterwards what it did. */
+interface SignNote {
+  /** The transaction in the link: a new link has nothing to do with it. */
+  xdr: string;
+  /** "5 XLM", for a swap. */
+  sold?: string;
+  bought?: { symbol: string; decimals: number };
 }
 
 export default function SignTransaction() {
   const { publicKey, connectionType, sign, callContract } = useWallet();
+  const signing = useTransaction<SignNote>("sign");
   // The URL fragment is the source of truth: links set it, and pasting writes it.
   const xdr = useSyncExternalStore(onHashChange, readXdr, () => "");
   const [pasted, setPasted] = useState("");
   const [tokens, setTokens] = useState<{ in: TokenInfo | null; out: TokenInfo | null }>({ in: null, out: null });
   const [current, setCurrent] = useState<bigint | null>(null);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  const [step, setStep] = useState<"review" | "working" | "done">("review");
-  const [result, setResult] = useState<SubmitResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   // HITZ and the vault's listed assets: a swap naming any other token is refused
   // (the vault would reject it too, but its symbol could mislead here first).
@@ -157,34 +158,6 @@ export default function SignTransaction() {
     // swapKey captures every field the effect reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [swapKey]);
-
-  const signAndSubmit = useCallback(async () => {
-    if (!parsed || parsed.kind === "invalid") return;
-    setStep("working");
-    setError(null);
-    try {
-      if (connectionType === "email") {
-        if (parsed.kind !== "swap") throw new Error("Email accounts don't need a restore: the gateway does it. Build the swap again.");
-        const r = await callContract(VAULT_ID, "swap", parsed.args);
-        if (!r.success) throw new Error(r.error ?? "The swap failed.");
-        setResult({ status: "SUCCESS", hash: r.hash, explorer: r.hash ? `https://stellar.expert/explorer/public/tx/${r.hash}` : undefined });
-      } else {
-        const signed = await sign(xdr, NETWORK_PASSPHRASE);
-        const res = await fetch(`${apiBase()}/api/v1/submit`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ xdr: signed }),
-        });
-        const body = (await res.json()) as SubmitResult & { error?: string };
-        if (!res.ok) throw new Error(body.error ?? `Submission failed (HTTP ${res.status}).`);
-        setResult(body);
-      }
-      setStep("done");
-    } catch (err) {
-      setError(errorMessage(err));
-      setStep("review");
-    }
-  }, [parsed, connectionType, callContract, sign, xdr]);
 
   if (!xdr) {
     return (
@@ -230,24 +203,49 @@ export default function SignTransaction() {
   const expensiveFee = parsed.maxFee > 10_000_000n; // above 1 XLM
   const checking = swap !== null && listed === null;
   const unlisted = swap !== null && listed !== null && (!listed.has(swap.tokenIn) || !listed.has(swap.tokenOut));
-  const blocked = expired || wrongAccount || failsNow || checking || unlisted || step !== "review";
+  // What was signed from another link isn't this one's.
+  const mine = signing.tx?.note.xdr === xdr ? signing : { ...signing, tx: undefined };
+  const { tx } = mine;
+  const result = tx?.stage.at === "done" ? tx.stage.result : null;
+  /** It is on its way, or nobody can say yet: warnings about signing it have nothing left to warn of. */
+  const signed = tx?.stage.at === "sent" || !!result?.unsure;
+  /** It can't go through anymore. An email account gets a new one each time. */
+  const usedUp = connectionType !== "email" && !!result?.usedUp;
+  const blocked = expired || wrongAccount || failsNow || checking || unlisted || !!signing.busy || signed || usedUp;
 
-  if (step === "done" && result) {
+  const signAndSubmit = () => {
+    const note: SignNote = swap
+      ? {
+          xdr,
+          sold: `${units(swap.amountIn, tokens.in?.decimals)} ${tokens.in?.symbol ?? short(swap.tokenIn)}`,
+          bought: { symbol: tokens.out?.symbol ?? short(swap.tokenOut), decimals: tokens.out?.decimals ?? 7 },
+        }
+      : { xdr };
+    void signing.run(note, async (report) => {
+      if (connectionType === "email") {
+        if (!swap) throw new Error("Email accounts don't need this: skyhitz.io brings archived data back for them. Ask for the swap again.");
+        return callContract(VAULT_ID, "swap", swap.args, report);
+      }
+      return sendSigned(await sign(xdr, NETWORK_PASSPHRASE), report);
+    });
+  };
+
+  const doing = ({ sold }: SignNote) => (sold ? `Swapping ${sold}` : "Restoring your data");
+  const done = ({ sold, bought }: SignNote, { returned }: { returned?: string }) =>
+    !sold ? (
+      "The data is back. Now ask for the swap again."
+    ) : bought && returned ? (
+      <>
+        You sold {sold} and got <span className="font-mono">{units(BigInt(returned), bought.decimals)}</span> {bought.symbol}.
+      </>
+    ) : (
+      `You sold ${sold}.`
+    );
+
+  if (result?.success) {
     return (
-      <Card title={result.status === "SUCCESS" ? "Done" : "Submitted"}>
-        {swap && result.call?.bought ? (
-          <p className="text-sm">
-            Sold {units(swap.amountIn, tokens.in?.decimals)} {tokens.in?.symbol}, bought{" "}
-            <span className="font-mono text-green">{result.call.bought.amount}</span> {result.call.bought.asset}.
-          </p>
-        ) : (
-          <p className="text-sm">{result.status === "SUCCESS" ? "The transaction succeeded." : "Waiting for the network to include it."}</p>
-        )}
-        {result.explorer && (
-          <a className="text-accent text-sm mt-3 inline-block" href={result.explorer} target="_blank" rel="noopener noreferrer">
-            View on Stellar Expert ↗
-          </a>
-        )}
+      <Card title="Done">
+        <TxNote of={mine} doing={doing} done={done} />
         <p className="mt-4">
           <Link href="/" className="text-sm text-muted hover:text-foreground">
             ← Back to skyhitz.io
@@ -290,8 +288,8 @@ export default function SignTransaction() {
 
       <div className="space-y-2 mt-4">
         {unlisted && <Warn tone="red">This swap names a token the vault doesn&apos;t trade. Don&apos;t sign it.</Warn>}
-        {expired && <Warn tone="red">This transaction has expired. Ask for a new one.</Warn>}
-        {failsNow && (
+        {expired && !signed && <Warn tone="red">This transaction has expired. Ask for a new one.</Warn>}
+        {failsNow && !signed && (
           <Warn tone="red">
             The price has moved: the vault would now pay less than the minimum, so the swap would fail. Ask for a new
             transaction.
@@ -313,13 +311,7 @@ export default function SignTransaction() {
       <div className="mt-5 flex items-center gap-3 flex-wrap">
         {publicKey ? (
           <button className="btn primary" disabled={blocked} onClick={signAndSubmit}>
-            {step === "working"
-              ? "Signing and submitting…"
-              : checking
-                ? "Checking the vault…"
-                : connectionType === "email"
-                  ? "Confirm swap"
-                  : "Sign with wallet and submit"}
+            {signing.busy ?? (checking ? "Checking the vault…" : connectionType === "email" ? "Confirm swap" : "Sign with wallet and submit")}
           </button>
         ) : (
           <>
@@ -328,8 +320,14 @@ export default function SignTransaction() {
           </>
         )}
       </div>
+      <TxNote of={mine} doing={doing} done={done} />
+      {usedUp && !expired && (
+        <p className="text-sm text-muted mt-3">This transaction can&apos;t be used anymore: ask for a new one.</p>
+      )}
       <p className="text-[11px] text-muted-soft mt-4">
-        Your wallet shows the transaction again before signing. skyhitz.io never sees your key.
+        {connectionType === "email"
+          ? "skyhitz.io signs this for your email account and pays its network fee."
+          : "Your wallet shows the transaction again before signing. skyhitz.io never sees your key."}
       </p>
     </Card>
   );

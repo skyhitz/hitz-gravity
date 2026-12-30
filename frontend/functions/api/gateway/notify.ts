@@ -44,6 +44,9 @@ interface Body {
 const CLAIM_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 /** A transfer is announced within the hour it landed, or not at all. */
 const MAX_AGE_SECONDS = 60 * 60;
+/** The page asks the moment its RPC has the transfer. Ours can be a ledger behind: this many more looks, this far apart. */
+const MORE_LOOKS = 4;
+const PAUSE_MS = 1500;
 
 /** Raw 7-decimal units → "12.5". */
 function displayAmount(raw: bigint): string {
@@ -63,7 +66,12 @@ interface Transfer {
  * other than a single `transfer` call on one of those tokens to that address.
  */
 async function findTransfer(env: Env, hash: string, recipient: string): Promise<Transfer | null> {
-  const res = await new StellarSdk.rpc.Server(env.RPC_URL).getTransaction(hash);
+  const server = new StellarSdk.rpc.Server(env.RPC_URL);
+  let res = await server.getTransaction(hash);
+  for (let i = 0; i < MORE_LOOKS && res.status === "NOT_FOUND"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
+    res = await server.getTransaction(hash);
+  }
   if (res.status !== "SUCCESS") return null;
   if (Date.now() / 1000 - Number(res.createdAt) > MAX_AGE_SECONDS) return null;
 

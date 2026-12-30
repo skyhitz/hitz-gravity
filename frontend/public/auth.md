@@ -94,7 +94,7 @@ Content-Type: application/json
 {"id": "<checkout_id>", "xdr": "<signed swap>"}
 ```
 
-When the answer's `status` is `paid`, `subscription.plan` and `subscription.until` say what you have. `pending` means the payment is not on chain yet: confirm again a few seconds later with `{"id": "<checkout_id>"}`. `expired` means start a new checkout. Paying for the same plan before it ends adds the time to it.
+When the answer's `status` is `paid`, `subscription.plan` and `subscription.until` say what you have. `pending` means the payment is not on chain yet: confirm again a few seconds later with `{"id": "<checkout_id>"}`. `expired` means start a new checkout. If you lost the answer to a payment that went through, the next `POST /api/terminal/checkout` for the same plan answers 409 with the code `already_paid`: you have the plan, so don't pay again unless you want to add time. Paying for the same plan before it ends adds the time to it.
 
 ## Step 3 — Create the API key
 

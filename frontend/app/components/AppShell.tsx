@@ -13,9 +13,11 @@
  * to trade or to read doesn't download the charts, the send form or the
  * admin tools.
  *
- * When the connected account flips to Vaulted while on Trade, the app moves
- * to the Vault tab, the place to act from. On the other tabs a banner says
- * so and links there, so the state is never invisible.
+ * An account that is vaulted already when it comes in on Trade is taken to
+ * the Vault tab, the place to act from. One that a purchase vaults stays where
+ * it is: the swap has just said what was bought, or has a second part to make.
+ * On every other tab a banner says so and links there, so the state is never
+ * invisible.
  *
  * The sticky chain: <nav> then the tab bar. The pulse bar scrolls away.
  */
@@ -29,6 +31,7 @@ import ConsentModal from "./ConsentModal";
 import { CONSENT_KEY } from "../lib/consent";
 import { CONTRACT_ID } from "../lib/stellar";
 import { useAdmin } from "../lib/useAdmin";
+import { useTransaction } from "../lib/useTransaction";
 import { useWallet } from "../contexts/WalletContext";
 import { useProtocol } from "../contexts/ProtocolContext";
 
@@ -49,9 +52,10 @@ function tabOf(segment: string | null): Tab {
 export default function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const tab = tabOf(useSelectedLayoutSegment());
-  const { publicKey } = useWallet();
+  const { publicKey, disconnect } = useWallet();
   const { vaulted } = useProtocol();
   const { isAdmin } = useAdmin();
+  const { tx: swap } = useTransaction("swap");
 
   // The Admin tab shows for the admin's wallet, and on /admin/ itself so the
   // page a visitor opened is always marked in the bar.
@@ -66,18 +70,18 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const { hydrated, consentGiven } = hydration;
   const showModal = hydrated && publicKey !== null && !consentGiven;
 
-  // Move to the Vault tab the moment vaulted flips true on Trade. Once per
-  // transition, so the visitor can still come back to Trade after.
+  // Null until the account's state has been read: only that first answer moves
+  // the page, and not away from a swap that a reload interrupted.
   const prevVaulted = useRef<boolean | null>(null);
   useEffect(() => {
     const was = prevVaulted.current;
     prevVaulted.current = vaulted;
-    if (vaulted === true && was !== true && tab === "trade") router.push("/vault/");
-  }, [vaulted, tab, router]);
+    if (vaulted === true && was === null && tab === "trade" && !swap) router.push("/vault/");
+  }, [vaulted, tab, router, swap]);
 
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
-      {showModal && <ConsentModal onAccept={() => setHydration((prev) => ({ ...prev, consentGiven: true }))} />}
+      {showModal && <ConsentModal onAccept={() => setHydration((prev) => ({ ...prev, consentGiven: true }))} onDecline={disconnect} />}
 
       {/* ── Sticky nav ────────────────────────────────────────────────── */}
       <nav className="nav">

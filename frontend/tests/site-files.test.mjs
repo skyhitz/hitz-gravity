@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { FAQS } from "../app/lib/faq.ts";
+import { RELAY_URL, VERIFY_URL } from "../app/lib/wallet-app.ts";
 import { HITZ_CONTRACT, HOME_DESCRIPTION, HOME_TITLE, INDEXED_PAGES, MARKDOWN_PAGES, SITE_URL, VAULT_CONTRACT, pageUrl } from "../app/lib/site.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -109,6 +110,12 @@ test("the policy lets the page reach the RPC endpoint the code reads from", () =
     `connect-src must name ${new URL(rpc[1]).origin}: the app would be cut off from the chain`
   );
   assert.ok(csp["connect-src"].includes("'self'"));
+});
+
+test("the policy lets the page reach a wallet's phone app", () => {
+  const csp = directives(headerRules()["/*"]["Content-Security-Policy"]);
+  assert.ok(csp["connect-src"].includes(RELAY_URL), `connect-src must name ${RELAY_URL}: no app could be connected`);
+  assert.ok(csp["frame-src"].includes(VERIFY_URL), `frame-src must name ${VERIFY_URL}: connecting would stall for seconds`);
 });
 
 test("auth.md is served as markdown that any origin can read", () => {

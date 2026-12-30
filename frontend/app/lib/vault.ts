@@ -135,35 +135,3 @@ export function poolPrice(pool: PoolState): number {
 }
 
 export { HITZ_ADDRESS };
-
-/** Contract error codes (INTEGRATION.md), for readable failures. */
-export const VAULT_ERRORS: Record<number, string> = {
-  1: "InvalidAmount",
-  2: "UnsupportedPair",
-  3: "Slippage: the price moved past your tolerance",
-  4: "NotSeeded",
-  6: "PriceOutOfRange",
-  7: "InvalidAddress",
-  9: "InvalidPool",
-  10: "TradeTooSmall: the output rounds to zero after the fee",
-  11: "Overflow",
-};
-
-/**
- * Turn a simulation or submission error into something a person can read.
- * Token failures come first (their codes overlap the vault's: the asset
- * contracts' #10 is an insufficient balance), then the vault's own errors,
- * matched only on an error event the vault itself raised.
- */
-export function explainVaultError(message: string): string {
-  if (/balance is not sufficient|insufficient balance/i.test(message)) return "Insufficient balance for this trade.";
-  if (/trustline/i.test(message)) {
-    return "Your account has no trustline for an asset in this trade. Add it in your wallet first.";
-  }
-  if (/Account is vaulted/i.test(message)) {
-    return "Your account is vaulted: it can only send HITZ to a registered pool, such as the vault.";
-  }
-  const own = new RegExp(`contract:${VAULT_ID}, topics:\\[error, Error\\(Contract, #(\\d+)\\)\\]`).exec(message);
-  const name = own ? VAULT_ERRORS[Number(own[1])] : undefined;
-  return name ? `Vault: ${name}` : message;
-}

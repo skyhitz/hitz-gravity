@@ -67,7 +67,7 @@ export const FAQS: Faq[] = [
     id: "how-to-trade",
     question: "How do I trade HITZ?",
     answer:
-      "On skyhitz.io, connect a Stellar wallet such as Freighter, xBull, Albedo or LOBSTR, or sign in with an email address. An email account is derived from your address, the gateway signs for it, and a sponsor pays the network fees. Either way you can swap between HITZ, XLM and USDC in the Sovereign Vault.",
+      "On skyhitz.io, connect a Stellar wallet such as Varial, LOBSTR, xBull or Albedo, or sign in with an email address. An email account is derived from your address, the gateway signs for it, and a sponsor pays the network fees. Either way you can swap between HITZ, XLM and USDC in the Sovereign Vault.",
   },
   {
     id: "bots-and-agents",

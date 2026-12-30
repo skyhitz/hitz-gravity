@@ -1,7 +1,15 @@
 "use client";
 
+/**
+ * ConsentModal: the terms, before an account uses the app for the first time.
+ * The boxes open once they have been scrolled through. Whoever doesn't agree
+ * disconnects, which Escape and Android's Back do too: there is no way around
+ * it into the app.
+ */
+
 import { useState, useRef, useEffect } from "react";
 import { CONSENT_KEY } from "../lib/consent";
+import Dialog from "./Dialog";
 
 // v2 (Nov 4, 2026): the terms now cover the Sovereign Vault (fees, no
 // withdrawals, timelocked admin powers), so everyone accepts them again.
@@ -13,9 +21,10 @@ export { CONSENT_KEY };
 
 interface Props {
   onAccept: () => void;
+  onDecline: () => void;
 }
 
-export default function ConsentModal({ onAccept }: Props) {
+export default function ConsentModal({ onAccept, onDecline }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [hasScrolled, setHasScrolled] = useState(false);
   const [checks, setChecks] = useState({
@@ -30,6 +39,8 @@ export default function ConsentModal({ onAccept }: Props) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    // The arrow keys scroll the terms from the start, and Enter doesn't disconnect.
+    el.focus();
     if (el.scrollHeight <= el.clientHeight + 16) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot post-layout measurement
       setHasScrolled(true);
@@ -44,10 +55,7 @@ export default function ConsentModal({ onAccept }: Props) {
     }
   };
 
-  const toggle = (k: keyof typeof checks) => {
-    if (!hasScrolled) return;
-    setChecks((p) => ({ ...p, [k]: !p[k] }));
-  };
+  const toggle = (k: keyof typeof checks) => setChecks((p) => ({ ...p, [k]: !p[k] }));
 
   const allChecked = checks.vault && checks.trading && checks.waiver;
 
@@ -57,15 +65,9 @@ export default function ConsentModal({ onAccept }: Props) {
   };
 
   return (
-    // The overlay scrolls when the card is taller than the screen (a short
-    // phone), so the header and the accept button are always reachable.
-    <div className="fixed inset-0 z-50 overflow-y-auto overscroll-contain">
-      {/* Deep backdrop */}
-      <div className="fixed inset-0 bg-[#050507]/96 backdrop-blur-2xl" />
-
-      <div className="relative flex min-h-full items-center justify-center p-4">
-        {/* Modal */}
-        <div className="relative w-full max-w-md rounded-3xl border border-border bg-card flex flex-col animate-fade-in shadow-2xl">
+    <Dialog label="Legal disclosure" onClose={onDecline} className="backdrop:bg-[#050507]/96 backdrop:backdrop-blur-2xl">
+      <div className="flex min-h-full items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border border-border bg-card flex flex-col animate-fade-in shadow-2xl">
 
           {/* ── Header ───────────────────────── */}
           <div className="px-6 pt-6 pb-5 border-b border-border shrink-0">
@@ -79,9 +81,9 @@ export default function ConsentModal({ onAccept }: Props) {
                   Read before entering the protocol.
                 </p>
               </div>
-              <div className="shrink-0 w-11 h-11 rounded-2xl bg-accent/10 border border-accent/20 flex items-center justify-center text-accent text-xl select-none">
-                ⊗
-              </div>
+              <button type="button" className="btn ghost btn-sm w-auto! shrink-0" onClick={onDecline}>
+                Disconnect
+              </button>
             </div>
           </div>
 
@@ -90,6 +92,9 @@ export default function ConsentModal({ onAccept }: Props) {
             <div
               ref={scrollRef}
               onScroll={handleScroll}
+              tabIndex={0}
+              role="region"
+              aria-label="Terms"
               className="overflow-y-auto px-6 py-5 space-y-5 text-sm"
               style={{ maxHeight: "320px", overscrollBehavior: "contain" }}
             >
@@ -223,12 +228,9 @@ export default function ConsentModal({ onAccept }: Props) {
           </div>
 
           {/* ── Checkboxes + CTA ─────────────── */}
-          <div
-            className="px-6 py-5 border-t border-border space-y-3.5 shrink-0 bg-card rounded-b-3xl transition-opacity duration-300"
-            style={{
-              opacity: hasScrolled ? 1 : 0.3,
-              pointerEvents: hasScrolled ? "auto" : "none",
-            }}
+          <fieldset
+            disabled={!hasScrolled}
+            className="min-w-0 px-6 py-5 border-t border-border space-y-3.5 shrink-0 bg-card rounded-b-3xl transition-opacity duration-300 disabled:opacity-30"
           >
             <ConsentCheck
               checked={checks.vault}
@@ -253,10 +255,10 @@ export default function ConsentModal({ onAccept }: Props) {
             >
               {allChecked ? "Enter the Gravity Field →" : "Acknowledge all items above"}
             </button>
-          </div>
+          </fieldset>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }
 
@@ -296,26 +298,8 @@ function ConsentCheck({
   label: string;
 }) {
   return (
-    <label className="flex items-start gap-3 cursor-pointer group select-none" onClick={onChange}>
-      <div
-        className={`relative shrink-0 w-5 h-5 rounded-md border transition-all duration-150 flex items-center justify-center mt-0.5 ${
-          checked
-            ? "bg-accent border-accent"
-            : "bg-background border-border group-hover:border-muted"
-        }`}
-      >
-        {checked && (
-          <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 12 12">
-            <path
-              stroke="currentColor"
-              strokeWidth={2.2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M2 6.5l3 3 5-5"
-            />
-          </svg>
-        )}
-      </div>
+    <label className="flex items-start gap-3 cursor-pointer select-none">
+      <input type="checkbox" checked={checked} onChange={onChange} className="mt-0.5 h-5! w-5! shrink-0 p-0! accent-accent cursor-pointer" />
       <span className={`text-xs leading-relaxed transition-colors ${checked ? "text-foreground" : "text-muted"}`}>
         {label}
       </span>

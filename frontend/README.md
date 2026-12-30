@@ -24,6 +24,7 @@ app/                      Next.js App Router — all routes static ( output: "ex
 app/(app)/                The app pages ( /, /sign, /terminal, /ecosystem ): wallet + protocol providers
 app/(app)/(tabs)/         The app's tabs, one page each ( / and /trade, /vault, /monitor, /admin ): one shared shell
 public/_headers           Response headers for the static pages and files
+public/wallets/           The wallets' logos, for the sign-in sheet
 functions/worker.ts       Worker entrypoint — routes /api/* and /mcp
 functions/api/            Handlers (plain async (req, env) => Response)
 functions/_lib/           Shared helpers (email, derive, jwt, stellar, …)
@@ -53,7 +54,8 @@ imports it for values at the top of a module: `app/lib/sdk.ts` exports
 `holders.ts`) await it inside the functions that use it, so a page hydrates
 first and the SDK arrives as its own chunk. Types come from
 `import type * as StellarSdk`. The wallet kit is fetched when there is a
-wallet session to restore or the visitor asks to connect. The tabs are
+wallet session to restore or the visitor asks to connect; WalletConnect too,
+on a phone only (see "Connection modes" below). The tabs are
 pages (`app/(app)/(tabs)/`): the home page and `/trade` are the Trade tab,
 and `/vault`, `/monitor` and `/admin` are fetched when first opened, or when
 the pointer reaches their link (`app/components/AppShell.tsx`).
@@ -80,12 +82,12 @@ contents beside the text.
 
 **Response headers.** `public/_headers` gives every static page a content
 security policy (no framing, no eval, scripts from this site only,
-connections to this site's API and the Stellar RPC only), HSTS and the usual
-hardening headers, and lets browsers keep the hashed files under
+connections to this site's API, the Stellar RPC and WalletConnect's relay
+only), HSTS and the usual hardening headers, and lets browsers keep the hashed files under
 `/_next/static/` for a year. The Worker sets its own headers on `/api/*` and
 `/mcp` (`functions/_lib/guard.ts`). A new endpoint the browser calls has to
-be added to `connect-src`; `tests/site-files.test.mjs` fails if the RPC URL
-in the code isn't there. The home page also sends `Link` headers (RFC 8288)
+be added to `connect-src`; `tests/site-files.test.mjs` fails if the RPC's or
+the relay's URL in the code isn't there. The home page also sends `Link` headers (RFC 8288)
 that point agents to the API catalog, the OpenAPI description, `/integrate/`
 and `llms.txt`; the same tests fail if one of them leads to something the
 site doesn't serve. Markdown files (`auth.md` and the pages' markdown) go
@@ -234,7 +236,7 @@ no destination restrictions so the gateway can mail arbitrary recipients
 | GET    | `/api/auth/session`        | Current session, 200 with nulls if none (the app)  |
 | POST   | `/api/auth/logout`         | End the session, every copy of it                  |
 | POST   | `/api/gateway/resolve`     | email → derived Stellar address ( lookup only )    |
-| POST   | `/api/gateway/execute`     | Fee-bumped transfer or vault swap ( session req. ) |
+| POST   | `/api/gateway/sign`        | Signs a transfer or vault swap for the page to send ( session req. ) |
 | POST   | `/api/gateway/notify`      | Mail a claim link for a transfer found on chain    |
 | POST   | `/api/admin/legacy-reparation` | Send legacy migration email with claim magic-link |
 | GET    | `/api/gateway/sponsor`     | Ops — returns the gas-sponsor public key           |
@@ -333,11 +335,14 @@ data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
 - **Payment:** `POST /api/terminal/checkout` builds one vault swap selling
   USDC or XLM for HITZ sent to the treasury (the token's admin, a
   registered pool, checked on chain; `TERMINAL_TREASURY` overrides it).
-  `POST /api/terminal/checkout/confirm` reads the paying transaction and
-  checks what it did, so a fee bump or the email gateway's own transaction
-  pays too; a transaction pays one checkout once. Purchases are an
+  The payer hands the signed swap to `POST /api/terminal/checkout/confirm`,
+  which writes down its hash, sends it and checks what it did on chain, so a
+  fee bump or the email gateway's own transaction pays too; a transaction
+  pays one checkout once, by whichever of its hashes. Purchases are an
   append-only ledger (`terminal_purchases`) folded into the current plan by
-  `billing.ts`; the cron confirms payments whose page was closed.
+  `billing.ts`. A page that closes too early costs nobody their plan: the cron
+  confirms the payment, and so does the account's next checkout, which answers
+  409 `already_paid` instead of selling the same plan twice.
 - **Payment emails:** the cron emails `SUPPORT_EMAIL` once for every
   payment, with the plan, the price, what was paid, the account and the
   transaction (`notify.ts`). It sends the payments after the last one
@@ -457,11 +462,11 @@ to give nothing away and to bound what anyone can make it spend.
   HITZ can be sent to an email that has no account: its balances live in the
   token contract. So can 1 XLM or more, which opens the account with the
   sender's XLM. USDC needs the recipient's trustline first.
-- **`execute` is an allowlist** (`functions/_lib/gateway-policy.ts`): a
+- **`sign` is an allowlist** (`functions/_lib/gateway-policy.ts`): a
   `transfer` of the account's own HITZ, XLM or USDC, or a vault `swap` of its
   own funds. The simulation must need no signature but the account's own, and
   its resource fee must be under 0.5 XLM. The sponsor's fee bid is 0.001 XLM
-  per operation.
+  per operation. What it signs is good for 60 seconds.
 - **`notify` needs the transfer.** It mails a claim link only for a recent,
   successful transfer to the address derived from that email, once per
   transfer, and takes the amount and asset from the transaction.
@@ -484,7 +489,7 @@ to give nothing away and to bound what anyone can make it spend.
   transaction that simulated successfully.
 
 - **A floor.** Below `GATEWAY_MIN_SPONSOR_XLM` (5) of spendable XLM the
-  sponsor stops sponsoring and `execute` answers 503.
+  sponsor stops sponsoring and `sign` answers 503.
 - **Alerts** to `SUPPORT_EMAIL`, at most one a day each, from the cron: the
   sponsor's *spendable* balance under `LOW_BALANCE_THRESHOLD_XLM` (50), 15 or
   more new email accounts in 24 hours, and an overall limit being reached.
@@ -677,11 +682,84 @@ The UI supports two interchangeable connection types:
 - **Email** — Magic-link sign-in. The Worker derives a Stellar keypair
   from the email + MASTER_SECRET, signs on the user's behalf, and wraps
   the tx in a FeeBumpTransaction paid by the sponsor. Users never hold
-  XLM or see a seed phrase.
+  XLM or see a seed phrase. The page sends the transaction, as it does one
+  from a wallet.
 
 `callContract(contractId, method, args)` in `WalletContext` routes
 transparently to whichever mode is active. Components don't branch on
 connection type — they just call it.
+
+### After the signature
+
+Someone who reads that a swap failed does it again, so the page only says so
+when it is certain. `app/lib/send.ts` sends the signed transaction and follows
+it until Stellar has decided. A line that drops decides nothing: the same
+transaction is sent again, which is safe, because it can only go through once.
+If nobody can say what became of it, the page says that, with a link to look it
+up and a button to check again. The words for every failure, and whether
+anything was spent, are in `app/lib/tx-errors.ts`.
+
+`app/lib/transactions.ts` keeps the last transaction of each card outside the
+card, and an unfinished one in `sessionStorage` too, so it is still there after
+a visit to another tab of the site or a reload. A card gets it from
+`useTransaction` and shows it with `TxNote`. An account makes one transaction
+at a time, because two would carry the same sequence number.
+
+### The sign-in sheet and its wallets
+
+`app/components/ConnectModal.tsx` is the one way in: an email field, then a
+row per wallet. The kit's own wallet window isn't used, because it can't open
+a phone app. `app/lib/wallets.ts` lists the wallets, every one the kit
+supports without extra set-up, and orders them for the visitor's browser:
+those that work there first, the others under "More wallets" with a link to
+their site.
+
+| Wallet | On a computer | In a phone's browser |
+| --- | --- | --- |
+| Varial (formerly Freighter), LOBSTR | Their extension | Their app, through WalletConnect |
+| Albedo, xBull, GHOSTSIG | A window of their own | The same |
+| The others | Their extension | Only in the wallet's own browser |
+
+GHOSTSIG's own site calls it beta software that hasn't been audited. Its row
+says so, and comes after the other two.
+
+After a kit update, `tests/wallets.test.mjs` fails if a wallet came, went or
+changed its name. A new one needs a line in `wallets.ts` and a logo in
+`public/wallets/`.
+
+A signature can wait outside the page, in an app or another window.
+`app/lib/wallet-request.ts` keeps what is waiting, and
+`app/components/WalletNotice.tsx` shows it with a button that opens the
+wallet: Safari opens a window only straight from a tap, and by the time a
+swap is prepared the tap is over. A transaction stays valid for 5 minutes, so
+there is time to switch apps (`SIGNING_WINDOW_S` in `app/lib/stellar.ts`).
+
+### Phone apps (WalletConnect)
+
+`app/lib/wallet-app.ts` opens Varial and LOBSTR from a phone's browser. A link
+opens the app on the request, and the answer comes back through
+WalletConnect's relay, encrypted end to end. The page picks it up when the
+visitor returns, even if the phone cut its connection meanwhile. If the phone
+dropped the whole page, the next load still finishes connecting, but a
+signature is lost with the page: it then says that nothing was sent. A
+connection lasts 7 days.
+
+The relay only takes a site with a Project ID, and only from the domains its
+project allows. Ours is `PROJECT_ID` in `app/lib/wallet-app.ts`. It is public:
+what keeps other sites from using it is the list of domains at
+[dashboard.walletconnect.com](https://dashboard.walletconnect.com/)
+(Configurations → Domains), which has `skyhitz.io` alone. A site at another
+address needs its domain on that list. `localhost` works without. With an empty
+`PROJECT_ID` the two apps aren't offered, and a phone shows the wallets that
+work without them.
+
+WalletConnect's library has a licence of its own, not an open-source one: free
+up to 500 monthly active users and 2.5 million requests a month, a commercial
+licence above that. Only visitors who connect a phone app can count: nobody
+else's browser ever contacts WalletConnect. Its maker, Reown, does the counting
+and can change the limits. The licence asks for this notice, and for a copy of it
+([`public/licenses/walletconnect.txt`](public/licenses/walletconnect.txt)):
+Portions © 2025 Reown, Inc. All Rights Reserved.
 
 ### Soroban TTL — transparent state restoration
 
@@ -691,15 +769,16 @@ can't be read or written without first submitting a `RestoreFootprintOp`.
 
 Both paths handle this inline:
 
-- **Email (custodial):** `prepareContractCall` in
+- **Email (custodial):** `signSponsoredCall` in
   `functions/_lib/stellar.ts` inspects `simulateTransaction`'s
   `restorePreamble`. If present, it submits a sponsor-signed restore tx
   (the sponsor pays, since `RestoreFootprintOp` doesn't require Soroban
   auth from the data owner) and re-simulates before assembling the real
   call.
-- **Wallet (non-custodial):** `restoreArchivedState` in
+- **Wallet (non-custodial):** `callSigned` in
   `app/lib/stellar.ts` performs the equivalent restore, signed and paid
-  by the user via Stellar Wallets Kit — one extra signature prompt.
+  by the user via Stellar Wallets Kit. The wallet asks twice then, and the
+  button says so ("1 of 2").
 
 No scenario component, page, or hook branches on archival. A dormant
 holder clicking Send after 90 days sees the same flow as a daily user.

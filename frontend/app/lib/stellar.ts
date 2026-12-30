@@ -1,8 +1,10 @@
 // The SDK is loaded on demand (sdk.ts): this module is imported by every app
 // page, so it takes the SDK's types only and awaits the code where it runs.
 import type * as StellarSdk from "@stellar/stellar-sdk";
-import { errorMessage } from "./errors";
-import { loadSdk, toHex, type Sdk } from "./sdk";
+import { loadSdk, toHex, type Sdk } from "./sdk.ts";
+import { sendAndFollow } from "./send.ts";
+import { simulationError } from "./sim-error.ts";
+import { resultOf, unsent, type TxResult } from "./tx-errors.ts";
 
 const CONTRACT_ID =
   "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU";
@@ -69,7 +71,7 @@ export async function simulate(
 
   const sim = await server.simulateTransaction(tx);
   if (sdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`Simulation error: ${sim.error}`);
+    throw new Error(simulationError(sdk, sim));
   }
   if (!sdk.rpc.Api.isSimulationSuccess(sim)) {
     throw new Error("Simulation failed");
@@ -188,177 +190,186 @@ export async function getPendingUpgrade(contractId: string = CONTRACT_ID): Promi
   return { wasmHash: toHex(native.wasm_hash), eta: Number(native.eta) };
 }
 
-// ─── Write calls (require Freighter signing) ──────────
+// ─── Write calls (signed by the wallet) ───────────────
 
-export interface TxResult {
-  success: boolean;
-  hash?: string;
-  error?: string;
+/**
+ * How long a transaction stays valid after it is built, in seconds. Its owner
+ * may have to open an app, unlock it, read and approve, then come back here to
+ * send it. The API builds its transactions with the same limit
+ * (DEFAULT_VALID_FOR_S).
+ */
+export const SIGNING_WINDOW_S = 300;
+
+/** How far a transaction has come, for the page to show. */
+export type Progress =
+  /** It is being prepared, or waits for its signature. With `step`, the wallet asks twice (callSigned), and this is the first or the second time. */
+  | { at: "signing"; step?: 1 | 2 }
+  | ({ at: "sent" } & Sent);
+
+/** A signed transaction on its way to the network. */
+export interface Sent {
+  xdr: string;
+  hash: string;
+  /** Unix seconds: once this has passed it can't go through anymore. */
+  validUntil: number;
+  /** The Terminal checkout it pays. The Terminal's server sends it then (payCheckout in terminal.ts). */
+  checkout?: string;
+}
+
+/** Has the account's wallet sign a transaction. */
+type SignTransaction = (xdr: string, opts: { networkPassphrase: string; address?: string }) => Promise<string>;
+
+/**
+ * A contract call that the account's own wallet signs and pays for: built,
+ * simulated, signed, sent and followed to its end.
+ *
+ * Simulation can find that some ledger entries the call touches have expired
+ * out to cold storage (Soroban TTL, about 30 days without use). They have to
+ * be restored first, by a transaction of its own because Soroban takes one
+ * operation per envelope, so the wallet asks twice. That is kept explicit
+ * rather than routed through a sponsor: wallet users opted out of gas
+ * sponsorship by connecting a key.
+ */
+export async function callSigned(
+  account: string,
+  contractId: string,
+  method: string,
+  args: StellarSdk.xdr.ScVal[],
+  signTransaction: SignTransaction,
+  report?: (progress: Progress) => void
+): Promise<TxResult> {
+  let signed: string;
+  try {
+    const { sdk, server } = await rpc();
+    const sign = (tx: StellarSdk.Transaction) =>
+      signTransaction(tx.toXDR(), { networkPassphrase: NETWORK_PASSPHRASE, address: account });
+    const buildAndSimulate = async () => {
+      const tx = new sdk.TransactionBuilder(await readAccount(sdk, server, account), {
+        fee: "10000000",
+        networkPassphrase: NETWORK_PASSPHRASE,
+      })
+        .addOperation(new sdk.Contract(contractId).call(method, ...args))
+        .setTimeout(SIGNING_WINDOW_S)
+        .build();
+      return { tx, sim: await server.simulateTransaction(tx) };
+    };
+
+    let { tx, sim } = await buildAndSimulate();
+    if (sdk.rpc.Api.isSimulationRestore(sim)) {
+      report?.({ at: "signing", step: 1 });
+      const restored = await sendSigned(await sign(await buildRestore(sdk, server, account, sim.restorePreamble)));
+      if (!restored.success) {
+        return {
+          success: false,
+          error: "Stellar had archived some data this needs, and bringing it back didn't work. What you asked for wasn't sent, so it's safe to try again.",
+        };
+      }
+      report?.({ at: "signing", step: 2 });
+      ({ tx, sim } = await buildAndSimulate());
+    }
+    if (sdk.rpc.Api.isSimulationError(sim)) throw new Error(simulationError(sdk, sim));
+    signed = await sign(sdk.rpc.assembleTransaction(tx, sim).build());
+  } catch (err: unknown) {
+    return unsent(err, account);
+  }
+  return sendSigned(signed, report);
 }
 
 /**
- * If simulation comes back with a `restorePreamble`, some ledger entries
- * the call touches have expired out to cold storage (Soroban TTL — ~30
- * days of inactivity). We must submit a RestoreFootprintOp first; Soroban
- * is single-op per envelope so it cannot be bundled.
- *
- * For wallet users the user is the source AND fee payer — they'll see one
- * extra signature prompt ("restore archived state") before their actual
- * transfer/swap. We keep it explicit rather than routing through a
- * sponsor: wallet users opted out of gas sponsorship by connecting a key.
- *
- * Throws on failure; resolves when the restore has been finalized and
- * the original call can be re-simulated against live state.
+ * Refuses a wallet's answer that isn't the transaction it was asked to sign.
+ * That it may come wrapped in a fee bump, somebody else paying its fee,
+ * changes nothing: what is inside has to be the same.
  */
-export async function restoreArchivedState(
-  publicKey: string,
-  preamble: StellarSdk.rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"],
-  signTransaction: (
-    xdr: string,
-    opts: { networkPassphrase: string; address?: string }
-  ) => Promise<string>
-): Promise<void> {
+export async function checkSigned(asked: string, signed: string): Promise<void> {
+  const sdk = await loadSdk();
+  const hashOf = (xdr: string) => {
+    const tx = sdk.TransactionBuilder.fromXDR(xdr, NETWORK_PASSPHRASE);
+    return ("innerTransaction" in tx ? tx.innerTransaction : tx).hash().toString("hex");
+  };
+  let same = false;
+  try {
+    same = hashOf(signed) === hashOf(asked);
+  } catch {
+    // Not a transaction at all.
+  }
+  if (!same) throw new Error("Your wallet sent back something else than it was asked to sign.");
+}
+
+/** What there is to know about a signed transaction before it is sent. */
+export function readSigned(sdk: Sdk, xdr: string): Sent {
+  const tx = sdk.TransactionBuilder.fromXDR(xdr, NETWORK_PASSPHRASE);
+  const { timeBounds } = "innerTransaction" in tx ? tx.innerTransaction : tx;
+  return { xdr, hash: tx.hash().toString("hex"), validUntil: Number(timeBounds?.maxTime ?? 0) };
+}
+
+/**
+ * Sends a transaction that has all its signatures, a wallet's or the
+ * gateway's for an email account, and follows it to its end. `report` hears of
+ * it before it goes out, so that nothing can be on its way unnoticed. Calling
+ * this again with the same one is safe: it is followed, not done twice.
+ */
+export async function sendSigned(xdr: string, report?: (progress: Progress) => void): Promise<TxResult> {
   const { sdk, server } = await rpc();
-  const account = await server.getAccount(publicKey);
-  const draft = new sdk.TransactionBuilder(account, {
+  let sent: Sent;
+  try {
+    sent = readSigned(sdk, xdr);
+  } catch {
+    return unsent("The answer wasn't a signed transaction");
+  }
+  report?.({ at: "sent", ...sent });
+  const tx = sdk.TransactionBuilder.fromXDR(xdr, NETWORK_PASSPHRASE);
+  const outcome = await sendAndFollow(server, tx);
+  const result = resultOf(outcome, "innerTransaction" in tx);
+  if (outcome.status === "SUCCESS" && outcome.seen.returnValue) {
+    const returned: unknown = sdk.scValToNative(outcome.seen.returnValue);
+    if (typeof returned === "bigint") result.returned = returned.toString();
+  }
+  return result;
+}
+
+/** The transaction that brings archived ledger entries back, which `preamble` lists. */
+async function buildRestore(
+  sdk: Sdk,
+  server: StellarSdk.rpc.Server,
+  account: string,
+  preamble: StellarSdk.rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"]
+): Promise<StellarSdk.Transaction> {
+  const draft = new sdk.TransactionBuilder(await readAccount(sdk, server, account), {
     fee: "100",
     networkPassphrase: NETWORK_PASSPHRASE,
   })
     .setSorobanData(preamble.transactionData.build())
     .addOperation(sdk.Operation.restoreFootprint({}))
-    .setTimeout(60)
+    .setTimeout(SIGNING_WINDOW_S)
     .build();
   const sim = await server.simulateTransaction(draft);
-  if (sdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`restore simulation failed: ${sim.error}`);
-  }
-  const assembled = sdk.rpc.assembleTransaction(draft, sim).build();
-  const signedXdr = await signTransaction(assembled.toXDR(), {
-    networkPassphrase: NETWORK_PASSPHRASE,
-    address: publicKey,
-  });
-  const signedTx = sdk.TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
-  const resp = await server.sendTransaction(signedTx);
-  if (resp.status === "ERROR") {
-    const xdr = resp.errorResult?.toXDR("base64");
-    throw new Error(`restore submit failed${xdr ? `: ${xdr}` : ""}`);
-  }
-  // Poll to finalization — the next simulation needs the entries live.
-  let getResponse = await server.getTransaction(resp.hash);
-  while (getResponse.status === "NOT_FOUND") {
-    await new Promise((r) => setTimeout(r, 1000));
-    getResponse = await server.getTransaction(resp.hash);
-  }
-  if (getResponse.status !== "SUCCESS") {
-    throw new Error(`restore failed: ${getResponse.status}`);
-  }
+  if (sdk.rpc.Api.isSimulationError(sim)) throw new Error(simulationError(sdk, sim));
+  return sdk.rpc.assembleTransaction(draft, sim).build();
 }
 
-/**
- * Stellar's result code for a rejected or failed transaction, e.g. `txBadSeq`
- * or `txFailed (invokeHostFunctionTrapped)`. Null when there is nothing to read.
- */
-function txResultCode(result: StellarSdk.xdr.TransactionResult | undefined): string | null {
-  if (!result) return null;
-  try {
-    const inner = result.result();
-    const code = inner.switch().name;
-    if (code !== "txFailed") return code;
-    const op = inner.results()[0];
-    const opCode = op?.switch().name === "opInner" ? op.tr().value().switch().name : op?.switch().name;
-    return opCode ? `${code} (${opCode})` : code;
-  } catch {
-    return null;
-  }
+/** The account with its sequence number. The SDK's getAccount says "not found" for a dropped line as well. */
+async function readAccount(sdk: Sdk, server: StellarSdk.rpc.Server, address: string): Promise<StellarSdk.Account> {
+  const accountId = sdk.Keypair.fromPublicKey(address).xdrPublicKey();
+  const { entries } = await server.getLedgerEntries(sdk.xdr.LedgerKey.account(new sdk.xdr.LedgerKeyAccount({ accountId })));
+  if (!entries.length) throw new Error("This account isn't open on Stellar yet: it needs some XLM first.");
+  return new sdk.Account(address, entries[0].val.account().seqNum().toString());
 }
 
 async function buildAndSend(
   publicKey: string,
   method: string,
   callArgs: Arg[],
-  signTransaction: (xdr: string, opts: { networkPassphrase: string; address?: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
-  try {
-    const { sdk, server } = await rpc();
-    const args = callArgs.map((a) => toScVal(sdk, a));
-    const contract = new sdk.Contract(CONTRACT_ID);
-
-    // Helper: fetch fresh account + build + simulate. Called twice in the
-    // rare restore path (once to detect archival, once after restore).
-    const buildAndSimulate = async () => {
-      const account = await server.getAccount(publicKey);
-      const tx = new sdk.TransactionBuilder(account, {
-        fee: "10000000",
-        networkPassphrase: NETWORK_PASSPHRASE,
-      })
-        .addOperation(contract.call(method, ...args))
-        .setTimeout(60)
-        .build();
-      const sim = await server.simulateTransaction(tx);
-      return { tx, sim };
-    };
-
-    let { tx, sim } = await buildAndSimulate();
-    if (sdk.rpc.Api.isSimulationError(sim)) {
-      return { success: false, error: sim.error };
-    }
-
-    // Archived state? Restore first, then re-simulate. Invisible to the
-    // UI aside from one extra wallet prompt.
-    if (sdk.rpc.Api.isSimulationRestore(sim)) {
-      await restoreArchivedState(publicKey, sim.restorePreamble, signTransaction);
-      ({ tx, sim } = await buildAndSimulate());
-      if (sdk.rpc.Api.isSimulationError(sim)) {
-        return { success: false, error: sim.error };
-      }
-    }
-
-    const prepared = sdk.rpc.assembleTransaction(tx, sim).build();
-
-    const signedXdr = await signTransaction(prepared.toXDR(), {
-      networkPassphrase: NETWORK_PASSPHRASE,
-      address: publicKey,
-    });
-
-    const signedTx = sdk.TransactionBuilder.fromXDR(
-      signedXdr,
-      NETWORK_PASSPHRASE
-    );
-
-    const response = await server.sendTransaction(signedTx);
-
-    if (response.status === "ERROR") {
-      const code = txResultCode(response.errorResult);
-      return { success: false, error: `Transaction submission failed${code ? `: ${code}` : ""}` };
-    }
-
-    // Poll for result
-    let getResponse = await server.getTransaction(response.hash);
-    while (getResponse.status === "NOT_FOUND") {
-      await new Promise((r) => setTimeout(r, 1000));
-      getResponse = await server.getTransaction(response.hash);
-    }
-
-    if (getResponse.status === "SUCCESS") {
-      return { success: true, hash: response.hash };
-    } else {
-      const code = getResponse.status === "FAILED" ? txResultCode(getResponse.resultXdr) : null;
-      return {
-        success: false,
-        hash: response.hash,
-        error: `Transaction failed: ${code ?? getResponse.status}`,
-      };
-    }
-  } catch (err: unknown) {
-    return { success: false, error: errorMessage(err) };
-  }
+  const sdk = await loadSdk();
+  return callSigned(publicKey, CONTRACT_ID, method, callArgs.map((a) => toScVal(sdk, a)), signTransaction);
 }
 
 export async function mint(
   publicKey: string,
   to: string,
   amount: bigint,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "mint", [
     ["address", to],
@@ -371,7 +382,7 @@ export async function transfer(
   from: string,
   to: string,
   amount: bigint,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "transfer", [
     ["address", from],
@@ -386,7 +397,7 @@ export async function approve(
   spender: string,
   amount: bigint,
   expirationLedger: number,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "approve", [
     ["address", from],
@@ -402,7 +413,7 @@ export async function transferFrom(
   from: string,
   to: string,
   amount: bigint,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "transfer_from", [
     ["address", spender],
@@ -416,7 +427,7 @@ export async function burn(
   publicKey: string,
   from: string,
   amount: bigint,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "burn", [
     ["address", from],
@@ -427,7 +438,7 @@ export async function burn(
 export async function registerPoolAddress(
   publicKey: string,
   address: string,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "register_pool_address", [
     ["address", address],
@@ -437,7 +448,7 @@ export async function registerPoolAddress(
 export async function removePoolAddress(
   publicKey: string,
   address: string,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "remove_pool_address", [
     ["address", address],
@@ -447,7 +458,7 @@ export async function removePoolAddress(
 export async function registerRouterAddress(
   publicKey: string,
   address: string,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "register_router_address", [
     ["address", address],
@@ -457,7 +468,7 @@ export async function registerRouterAddress(
 export async function removeRouterAddress(
   publicKey: string,
   address: string,
-  signTransaction: (xdr: string, opts: { networkPassphrase: string }) => Promise<string>
+  signTransaction: SignTransaction
 ): Promise<TxResult> {
   return buildAndSend(publicKey, "remove_router_address", [
     ["address", address],
@@ -470,9 +481,9 @@ export function formatHitz(raw: bigint, decimals = 7): string {
   const divisor = BigInt(10 ** decimals);
   const whole = raw / divisor;
   const frac = raw % divisor;
-  if (frac === 0n) return whole.toLocaleString();
+  if (frac === 0n) return whole.toLocaleString("en-US");
   const fracStr = frac.toString().padStart(decimals, "0").replace(/0+$/, "");
-  return `${whole.toLocaleString()}.${fracStr}`;
+  return `${whole.toLocaleString("en-US")}.${fracStr}`;
 }
 
 export function parseHitz(human: string, decimals = 7): bigint {

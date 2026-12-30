@@ -11,8 +11,8 @@ import {
   isRouter,
   burn,
   parseHitz,
-  type TxResult,
 } from "../../lib/stellar";
+import type { TxResult } from "../../lib/tx-errors";
 import { signTransaction } from "../../lib/wallet";
 import { errorMessage } from "../../lib/errors";
 import { listLabelledRegistrations, removalWarning, type RegistrySnapshot } from "../../lib/registry";

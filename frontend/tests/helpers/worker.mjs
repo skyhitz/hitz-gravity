@@ -5,8 +5,9 @@
 // signs, decoded from their XDR, with the checks the real one makes (sequence
 // number, time bounds, signatures, balances).
 //
-// Time is the simulation's own. It moves when the Worker waits, so a request
-// that polls for 40 seconds takes none, and when a test calls `wait`.
+// Time is the simulation's own. It moves when nothing is going on but waiting,
+// so a request that polls for 40 seconds takes none, and when a test calls
+// `wait`.
 //
 // Importing this file replaces the process's fetch, setTimeout and Date.now.
 // Every test file runs in a process of its own (`node --test`).
@@ -50,18 +51,42 @@ registerHooks({
 
 const PASSPHRASE = StellarSdk.Networks.PUBLIC;
 const HITZ = "CBAPZAZNNB4X3VPXV2LYA5RMV7XHXIVREES2GG7R5GUXDZ4R4CKOY4EU";
+const VAULT = "CDEISYZM526FZJ4PDWNVKD7UHXFO4ATT46K47YTUQAOLWZQV64ANNBWU";
 export const SITE = "https://skyhitz.io";
 
 // ─── Time ────────────────────────────────────────────────────────────────────
 
 let clock = 1_798_400_000_000;
-const realSetTimeout = globalThis.setTimeout;
 Date.now = () => clock;
-globalThis.setTimeout = (fn, ms = 0, ...args) =>
+
+const { setTimeout: realSetTimeout, clearTimeout: realClearTimeout } = globalThis;
+const timers = new Map();
+/** Requests the simulated network hasn't answered yet: until it has, time stands still. */
+let underWay = 0;
+let ticking = false;
+let lastTimer = 0;
+globalThis.setTimeout = (fn, ms = 0, ...args) => {
+  timers.set(++lastTimer, { due: clock + ms, run: () => fn(...args) });
+  tick();
+  return lastTimer;
+};
+globalThis.clearTimeout = (id) => (typeof id === "number" ? timers.delete(id) : realClearTimeout(id));
+
+/** Once everything else has had its turn, the clock moves on to the timer that is due first. */
+function tick() {
+  if (ticking) return;
+  ticking = true;
   realSetTimeout(() => {
-    clock += ms;
-    fn(...args);
-  }, 0);
+    ticking = false;
+    if (!underWay) {
+      const [id, timer] = [...timers].reduce((first, one) => (one[1].due < first[1].due ? one : first), [0, { due: Infinity }]);
+      if (!timers.delete(id)) return;
+      clock = Math.max(clock, timer.due);
+      timer.run();
+    }
+    if (timers.size) tick();
+  }, 1);
+}
 
 export const now = () => clock;
 /** Let `seconds` pass. */
@@ -80,10 +105,16 @@ function result(code, operations = []) {
   return new xdr.TransactionResult({ feeCharged: new xdr.Int64(100), result: body, ext: new xdr.TransactionResultExt(0) }).toXDR("base64");
 }
 
-const meta = new xdr.TransactionMeta(
-  4,
-  new xdr.TransactionMetaV4({ ext: new xdr.ExtensionPoint(0), txChangesBefore: [], operations: [], txChangesAfter: [], sorobanMeta: null, events: [], diagnosticEvents: [] })
-).toXDR("base64");
+/** What the ledger kept of a transaction: here, only the amount its contract call answered with. */
+function meta(returned) {
+  const sorobanMeta =
+    returned === undefined ? null : new xdr.SorobanTransactionMetaV2({ ext: new xdr.SorobanTransactionMetaExt(0), returnValue: StellarSdk.nativeToScVal(returned, { type: "i128" }) });
+  const v4 = new xdr.TransactionMetaV4({ ext: new xdr.ExtensionPoint(0), txChangesBefore: [], operations: [], txChangesAfter: [], sorobanMeta, events: [], diagnosticEvents: [] });
+  return new xdr.TransactionMeta(4, v4).toXDR("base64");
+}
+
+/** What the test network's vault pays out for whatever it is sold. */
+export const PAID_OUT = 12_345_678_900n;
 
 export function network() {
   const accounts = new Map();
@@ -91,14 +122,17 @@ export function network() {
   const net = {
     /** Every payment that landed: { to, asset: "HITZ" | "XLM", amount, hash }. */
     paid: [],
+    /** Every vault swap that landed: { from, to, tokenIn, tokenOut, amountIn, hash }. */
+    swapped: [],
     /** Hashes in the order they were accepted. */
     sent: [],
     /** Test hooks, each over { hash, tx, asset }: the RPC never reports it; it is accepted and never lands; it lands and fails. */
     unreported: null,
     dropped: null,
     fails: null,
-    /** (method) => boolean: answer that RPC call with HTTP 503. */
+    /** (method) => boolean: answer that RPC call with HTTP 503; or the call gets through and its answer is lost. */
     rpcDown: null,
+    answerLost: null,
     /** (entry) => void: called as a transaction is accepted. */
     onSend: null,
     open: (id, xlm = "0") => void accounts.set(id, { xlm: units(xlm), sequence: 100n }),
@@ -135,8 +169,14 @@ export function network() {
     }
     if (op.type === "invokeHostFunction") {
       const call = op.func.invokeContract();
-      const [, to, amount] = call.args().map((a) => StellarSdk.scValToNative(a));
-      if (StellarSdk.Address.fromScAddress(call.contractAddress()).toString() !== HITZ || call.functionName().toString() !== "transfer") throw new Error("a call the test network doesn't know");
+      const args = call.args().map((a) => StellarSdk.scValToNative(a));
+      const called = `${StellarSdk.Address.fromScAddress(call.contractAddress())} ${call.functionName()}`;
+      if (called === `${VAULT} swap`) {
+        const [from, to, tokenIn, tokenOut, amountIn] = args;
+        return { asset: null, returns: PAID_OUT, apply: () => net.swapped.push({ from, to, tokenIn, tokenOut, amountIn, hash }) };
+      }
+      if (called !== `${HITZ} transfer`) throw new Error("a call the test network doesn't know");
+      const [, to, amount] = args;
       return { asset: "HITZ", apply: () => net.paid.push({ to, asset: "HITZ", amount, hash }) };
     }
     if (op.type === "beginSponsoringFutureReserves" && second.type === "createAccount") return { asset: null, apply: () => net.open(second.destination) };
@@ -173,28 +213,33 @@ export function network() {
       return ok({ minResourceFee: "20000", results: [{ auth: [], xdr: xdr.ScVal.scvVoid().toXDR("base64") }], transactionData: new StellarSdk.SorobanDataBuilder().setResourceFee("20000").build().toXDR("base64"), events: [] });
     }
     if (method === "sendTransaction") {
-      const tx = StellarSdk.TransactionBuilder.fromXDR(params.transaction, PASSPHRASE);
-      const hash = tx.hash().toString("hex");
+      const envelope = StellarSdk.TransactionBuilder.fromXDR(params.transaction, PASSPHRASE);
+      const hash = envelope.hash().toString("hex");
+      // In a fee bump somebody else pays for the transaction, and the ledger knows it by either hash.
+      const tx = envelope.innerTransaction ?? envelope;
+      const isSignedBy = (address, signed) => signed.signatures.some((s) => StellarSdk.Keypair.fromPublicKey(address).verify(signed.hash(), s.signature()));
       const refuse = (code) => ok({ status: "ERROR", hash, errorResultXdr: result(code) });
+      if (transactions.has(hash)) return ok({ status: "DUPLICATE", hash });
       const source = accounts.get(tx.source);
       if (!source) return refuse("txNoAccount");
       if (BigInt(tx.sequence) !== source.sequence + 1n) return refuse("txBadSeq");
       if (Number(tx.timeBounds?.maxTime ?? 0) * 1000 < clock) return refuse("txTooLate");
-      if (!tx.signatures.some((s) => StellarSdk.Keypair.fromPublicKey(tx.source).verify(tx.hash(), s.signature()))) return refuse("txBadAuth");
-      const { asset, apply } = effect(tx, hash);
+      if (!isSignedBy(tx.source, tx) || (envelope !== tx && !isSignedBy(envelope.feeSource, envelope))) return refuse("txBadAuth");
+      const { asset, apply, returns } = effect(tx, hash);
       const entry = { hash, tx, asset };
       net.sent.push(entry);
       net.onSend?.(entry);
       if (!net.dropped?.(entry)) {
         source.sequence += 1n;
-        transactions.set(hash, { tx, apply, ok: !net.fails?.(entry), landsAt: clock + LEDGER_MS, hidden: net.unreported?.(entry) ?? false });
+        const landing = { tx: envelope, apply, returns, ok: !net.fails?.(entry), landsAt: clock + LEDGER_MS, hidden: net.unreported?.(entry) ?? false };
+        for (const name of [hash, tx.hash().toString("hex")]) transactions.set(name, landing);
       }
       return ok({ status: "PENDING", hash });
     }
     if (method === "getTransaction") {
       const t = transactions.get(params.hash);
       if (!t || t.hidden || clock < t.landsAt) return ok({ status: "NOT_FOUND" });
-      const done = { ledger: 1, createdAt: String(Math.floor(t.landsAt / 1000)), applicationOrder: 1, feeBump: false, envelopeXdr: t.tx.toXDR(), resultMetaXdr: meta };
+      const done = { ledger: 1, createdAt: String(Math.floor(t.landsAt / 1000)), applicationOrder: 1, feeBump: "innerTransaction" in t.tx, envelopeXdr: t.tx.toXDR(), resultMetaXdr: meta(t.returns) };
       return ok({ ...done, status: t.ok ? "SUCCESS" : "FAILED", resultXdr: result(t.ok ? "txSuccess" : "txFailed") });
     }
     throw new Error(`the Worker made an RPC call the test network doesn't know: ${method}`);
@@ -220,12 +265,25 @@ export function network() {
     throw new Error(`the Worker asked Horizon for something the test network doesn't know: ${path}`);
   }
 
-  globalThis.fetch = async (input, init) => {
-    const request = new Request(input, init);
+  async function answer(request) {
     const url = new URL(request.url);
-    if (url.host === "rpc.test") return rpc(await request.json());
+    // The page (app/lib/stellar.ts) and the Worker each ask a server of their own, on the same network.
+    if (url.host === "rpc.test" || url.host === "soroban-rpc.mainnet.stellar.gateway.fm") {
+      const call = await request.json();
+      const response = rpc(call);
+      if (net.answerLost?.(call.method)) throw new TypeError("Failed to fetch");
+      return response;
+    }
     if (url.host === "horizon.test") return horizon(url.pathname);
     throw new Error(`the Worker called an unexpected host: ${url.host}`);
+  }
+  globalThis.fetch = async (input, init) => {
+    underWay += 1;
+    try {
+      return await answer(new Request(input, init));
+    } finally {
+      underWay -= 1;
+    }
   };
   return net;
 }

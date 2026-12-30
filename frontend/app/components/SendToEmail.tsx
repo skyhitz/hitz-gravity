@@ -33,14 +33,14 @@
  *     the transfer carries 1 XLM or more, which opens the account. USDC
  *     and other classic assets need the recipient's trustline, so those
  *     fail at simulation for an email that has never used its account or
- *     an unfunded G-address. The status row says which it is
- *     (lib/send-errors.ts), and the sender can send HITZ instead.
+ *     an unfunded G-address. The card says which it is
+ *     (lib/tx-errors.ts), and the sender can send HITZ instead.
  *   - Native XLM uses its SAC, NOT a classic Payment op. The fee-bump
  *     gateway only signs Soroban inner txs, so going through the SAC
  *     keeps the email and wallet paths symmetric.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { useWallet } from "../contexts/WalletContext";
 import { useProtocol } from "../contexts/ProtocolContext";
@@ -50,11 +50,13 @@ import {
   type BalanceLine,
   getBalances,
   isValidEmail,
-  notifyClaim,
   resolveEmail,
 } from "../lib/gateway";
-import { fmtFixed } from "../lib/format";
-import { recipientCantReceive } from "../lib/send-errors";
+import { fmtFixed, truncAddr } from "../lib/format";
+import { formatStroops, parseAmount, typedAmount } from "../lib/swap";
+import { unsent } from "../lib/tx-errors";
+import { useTransaction } from "../lib/useTransaction";
+import TxNote from "./TxNote";
 
 // ─── Asset model ─────────────────────────────────────────────────────────
 
@@ -65,8 +67,7 @@ import { recipientCantReceive } from "../lib/send-errors";
  * (code, issuer) via `Asset.contractId(networkPassphrase)`.
  *
  * `balanceUnits` is the i128 amount in stroops (10^decimals); we use
- * that directly when building the transfer args. `displayBalance` is
- * the same number rendered for the UI.
+ * that directly when building the transfer args.
  */
 interface AssetOption {
   /** Stable key for React + select value. */
@@ -81,8 +82,6 @@ interface AssetOption {
   decimals: number;
   /** On-chain balance, stroops. */
   balanceUnits: bigint;
-  /** Display balance, decimal string. */
-  displayBalance: string;
 }
 
 const HITZ_KEY = "hitz";
@@ -104,30 +103,49 @@ function balanceToUnits(display: string, decimals: number): bigint {
   return sign * stroops;
 }
 
-/** Parse a user-typed decimal amount into stroops at `decimals`. Throws on invalid input. */
-function parseAmount(human: string, decimals: number): bigint {
-  const trimmed = human.trim();
-  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
-    throw new Error("invalid amount");
-  }
-  const [whole, frac = ""] = trimmed.split(".");
-  if (frac.length > decimals) {
-    throw new Error(`max ${decimals} decimals`);
-  }
-  const padded = frac.padEnd(decimals, "0");
-  return BigInt(whole) * BigInt(10 ** decimals) + BigInt(padded || "0");
-}
+/**
+ * What the sender can send. HITZ is synthetic: it's a Soroban contract token,
+ * not a classic trustline, so it doesn't appear in Horizon's `balances`. We
+ * always surface it (the connected user is "in HITZ" by definition). Other
+ * entries come from Horizon: native XLM and any classic trustlines the
+ * sender holds (USDC, plus anything they added themselves).
+ */
+function assetsOf(lines: BalanceLine[], hitzUnits: bigint | null): AssetOption[] {
+  const decimals = 7; // Stellar classic uses 7 decimals across the board, and so does HITZ.
+  const out: AssetOption[] = [
+    { key: HITZ_KEY, symbol: "HITZ", contractId: HITZ_ADDRESS, decimals, balanceUnits: hitzUnits ?? 0n },
+  ];
 
-/** Format stroops back into a display string (trailing zeros trimmed). */
-function formatUnits(units: bigint, decimals: number): string {
-  const sign = units < 0n ? "-" : "";
-  const abs = units < 0n ? -units : units;
-  const divisor = BigInt(10 ** decimals);
-  const whole = abs / divisor;
-  const frac = abs % divisor;
-  if (frac === 0n) return `${sign}${whole.toLocaleString()}`;
-  const fracStr = frac.toString().padStart(decimals, "0").replace(/0+$/, "");
-  return `${sign}${whole.toLocaleString()}.${fracStr}`;
+  const native = lines.find((b) => b.asset_type === "native");
+  if (native) {
+    out.push({
+      key: NATIVE_KEY,
+      symbol: "XLM",
+      contractId: classicSacContractId(StellarSdk.Asset.native()),
+      decimals,
+      balanceUnits: balanceToUnits(native.balance, decimals),
+    });
+  }
+
+  for (const line of lines) {
+    if (
+      line.asset_type !== "credit_alphanum4" &&
+      line.asset_type !== "credit_alphanum12"
+    ) {
+      continue;
+    }
+    if (!line.asset_code || !line.asset_issuer) continue;
+    out.push({
+      key: `${line.asset_code}:${line.asset_issuer}`,
+      symbol: line.asset_code,
+      issuer: line.asset_issuer,
+      contractId: classicSacContractId(new StellarSdk.Asset(line.asset_code, line.asset_issuer)),
+      decimals,
+      balanceUnits: balanceToUnits(line.balance, decimals),
+    });
+  }
+
+  return out;
 }
 
 // What the user typed in the "recipient" field resolves to one of these.
@@ -141,20 +159,13 @@ function classifyRecipient(raw: string): RecipientKind {
   return "invalid";
 }
 
-type TxState =
-  | { kind: "idle" }
-  | { kind: "resolving" }
-  | { kind: "sending"; toAddr: string }
-  | { kind: "notifying"; toAddr: string; hash: string }
-  | {
-      kind: "success";
-      hash: string;
-      toAddr: string;
-      amountHuman: string;
-      assetSymbol: string;
-      toEmail?: string;
-    }
-  | { kind: "error"; message: string };
+/** What a transfer is remembered by. */
+interface Transfer {
+  /** "5 XLM" */
+  amount: string;
+  /** An email address, or a short G-address. */
+  to: string;
+}
 
 // ─── Component ───────────────────────────────────────────────────────────
 
@@ -164,235 +175,94 @@ export default function SendToEmail() {
 
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
-  const [state, setState] = useState<TxState>({ kind: "idle" });
+  const [sentCount, setSentCount] = useState(0);
+  const transfer = useTransaction<Transfer>("send", () => {
+    void refresh();
+    setSentCount((n) => n + 1);
+  });
 
-  // Live asset list — refreshed on connect + after each successful send so
-  // the displayed balance reflects what just left.
-  const [assetOptions, setAssetOptions] = useState<AssetOption[]>([]);
+  // Live balances: read on connect, after each transfer, and when the
+  // protocol context's HITZ balance ticks (its poll already keeps that fresh).
+  // A read that fails leaves the list as it was: an asset that dropped off it
+  // would leave its amount to another one.
+  const [held, setHeld] = useState<{ account: string; lines: BalanceLine[] } | null>(null);
+  useEffect(() => {
+    if (!publicKey) return;
+    let cancelled = false;
+    void getBalances(publicKey).then((res) => {
+      if (cancelled) return;
+      setHeld((now) =>
+        res.ok ? { account: publicKey, lines: res.data.balances } : now?.account === publicKey ? now : { account: publicKey, lines: [] }
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [publicKey, hitzBalance, sentCount]);
+  const lines = held && held.account === publicKey ? held.lines : null;
+  const loadingAssets = !!publicKey && lines === null;
+  const assetOptions = useMemo(() => assetsOf(lines ?? [], hitzBalance), [lines, hitzBalance]);
+
   const [selectedAssetKey, setSelectedAssetKey] = useState<string>(HITZ_KEY);
-  const [loadingAssets, setLoadingAssets] = useState(false);
-
-  // ── Asset list construction ────────────────────────────────────────────
-  // HITZ is synthetic — it's a Soroban contract token, not a classic
-  // trustline, so it doesn't appear in Horizon's `balances`. We always
-  // surface it (the connected user is "in HITZ" by definition). Other
-  // entries come from Horizon: native XLM and any classic trustlines the
-  // sender holds (USDC, plus anything they added themselves).
-
-  const buildOptions = useCallback(
-    (lines: BalanceLine[], hitzUnits: bigint | null): AssetOption[] => {
-      const out: AssetOption[] = [
-        {
-          key: HITZ_KEY,
-          symbol: "HITZ",
-          contractId: HITZ_ADDRESS,
-          decimals: 7,
-          balanceUnits: hitzUnits ?? 0n,
-          displayBalance: formatUnits(hitzUnits ?? 0n, 7),
-        },
-      ];
-
-      const native = lines.find((b) => b.asset_type === "native");
-      if (native) {
-        const decimals = 7;
-        const units = balanceToUnits(native.balance, decimals);
-        out.push({
-          key: NATIVE_KEY,
-          symbol: "XLM",
-          contractId: classicSacContractId(StellarSdk.Asset.native()),
-          decimals,
-          balanceUnits: units,
-          displayBalance: native.balance,
-        });
-      }
-
-      for (const line of lines) {
-        if (
-          line.asset_type !== "credit_alphanum4" &&
-          line.asset_type !== "credit_alphanum12"
-        ) {
-          continue;
-        }
-        if (!line.asset_code || !line.asset_issuer) continue;
-        const asset = new StellarSdk.Asset(line.asset_code, line.asset_issuer);
-        const decimals = 7; // Stellar classic uses 7 decimals across the board.
-        const units = balanceToUnits(line.balance, decimals);
-        out.push({
-          key: `${line.asset_code}:${line.asset_issuer}`,
-          symbol: line.asset_code,
-          issuer: line.asset_issuer,
-          contractId: classicSacContractId(asset),
-          decimals,
-          balanceUnits: units,
-          displayBalance: line.balance,
-        });
-      }
-
-      return out;
-    },
-    []
-  );
-
-  const refreshAssets = useCallback(async () => {
-    if (!publicKey) {
-      setAssetOptions(buildOptions([], hitzBalance));
-      return;
-    }
-    setLoadingAssets(true);
-    try {
-      const res = await getBalances(publicKey);
-      const lines = res.ok && res.data.exists ? res.data.balances : [];
-      setAssetOptions(buildOptions(lines, hitzBalance));
-    } finally {
-      setLoadingAssets(false);
-    }
-  }, [publicKey, hitzBalance, buildOptions]);
-
-  // Re-run on connect change OR when the protocol context's HITZ balance
-  // ticks (the periodic poll already keeps that fresh, so the dropdown's
-  // HITZ row stays in sync without a separate timer here).
-  useEffect(() => {
-    refreshAssets();
-  }, [refreshAssets]);
-
-  // Reset selection if the previously-selected asset disappeared (e.g.
-  // sender switched accounts to one without that trustline).
-  useEffect(() => {
-    if (assetOptions.length === 0) return;
-    if (!assetOptions.some((a) => a.key === selectedAssetKey)) {
-      setSelectedAssetKey(assetOptions[0].key);
-    }
-  }, [assetOptions, selectedAssetKey]);
-
-  const selected =
-    assetOptions.find((a) => a.key === selectedAssetKey) ?? assetOptions[0];
+  const selected = assetOptions.find((a) => a.key === selectedAssetKey) ?? assetOptions[0];
 
   const recipientKind = classifyRecipient(recipient);
-
-  const amountUnits = (() => {
-    if (!selected) return 0n;
-    try {
-      return amount ? parseAmount(amount, selected.decimals) : 0n;
-    } catch {
-      return 0n;
-    }
-  })();
-
-  const insufficient =
-    selected !== undefined && amountUnits > selected.balanceUnits;
-
+  const amountUnits = parseAmount(amount, selected.decimals);
+  const insufficient = amountUnits > selected.balanceUnits;
   const canSend =
     !!publicKey &&
-    !!selected &&
     recipientKind !== "invalid" &&
     amountUnits > 0n &&
     !insufficient &&
-    (state.kind === "idle" ||
-      state.kind === "error" ||
-      state.kind === "success");
+    !transfer.busy;
 
   // ── Submit ────────────────────────────────────────────────────────────
 
-  const send = useCallback(async () => {
-    if (!publicKey || !selected) return;
-    const trimmed = recipient.trim();
-    const kind = classifyRecipient(trimmed);
-    if (kind === "invalid") {
-      setState({
-        kind: "error",
-        message: "Enter a valid email or Stellar G-address",
-      });
-      return;
+  const send = async () => {
+    if (!publicKey || recipientKind === "invalid") return;
+    const typed = recipient.trim();
+    const email = recipientKind === "email" ? typed.toLowerCase() : undefined;
+
+    const { success } = await transfer.run(
+      { amount: `${formatStroops(amountUnits, selected.decimals)} ${selected.symbol}`, to: email ?? truncAddr(typed) },
+      async (report) => {
+        // (1) Resolve the recipient. For an email that is a lookup of its
+        //     derived address; nothing is created on chain. HITZ lands either
+        //     way, and so does 1 XLM or more. USDC and other classic assets
+        //     need the recipient's trustline to exist already; without it the
+        //     simulation fails and we say why.
+        let toAddr = typed;
+        if (email) {
+          const resolved = await resolveEmail(email);
+          if (!resolved.ok) return unsent(resolved.error);
+          toAddr = resolved.data.publicKey;
+        }
+        if (toAddr === publicKey) return unsent("That's your own account.");
+
+        // (2) Transfer via the asset's SAC. Same call shape for HITZ, native,
+        //     and any classic: the gas-station path on the email side wraps
+        //     this in a sponsor fee bump, the wallet path signs locally.
+        return callContract(
+          selected.contractId,
+          "transfer",
+          [
+            StellarSdk.Address.fromString(publicKey).toScVal(),
+            StellarSdk.Address.fromString(toAddr).toScVal(),
+            StellarSdk.nativeToScVal(amountUnits, { type: "i128" }),
+          ],
+          report
+        );
+      },
+      // (3) Once it went through, mail them the claim link that logs them in to
+      //     the account that just received the asset. The server reads the
+      //     amount, asset and sender from the transaction.
+      email
+    );
+    if (success) {
+      setAmount("");
+      setRecipient("");
     }
-
-    // (1) Resolve the recipient. For an email that is a lookup of its
-    //     derived address; nothing is created on chain. HITZ lands either
-    //     way, and so does 1 XLM or more. USDC and other classic assets
-    //     need the recipient's trustline to exist already; without it the
-    //     simulation fails and we say why.
-    let toAddr: string;
-    let toEmailNormalized: string | null = null;
-    setState({ kind: "resolving" });
-    if (kind === "email") {
-      const normalized = trimmed.toLowerCase();
-      toEmailNormalized = normalized;
-      const resolved = await resolveEmail(normalized);
-      if (!resolved.ok) {
-        setState({ kind: "error", message: resolved.error });
-        return;
-      }
-      toAddr = resolved.data.publicKey;
-    } else {
-      toAddr = trimmed;
-    }
-
-    if (toAddr === publicKey) {
-      setState({ kind: "error", message: "Recipient is your own account" });
-      return;
-    }
-
-    // (2) Transfer via the asset's SAC. Same call shape for HITZ, native,
-    //     and any classic — the gas-station path on the email side wraps
-    //     this in a sponsor fee bump, the wallet path signs locally.
-    setState({ kind: "sending", toAddr });
-    const tx = await callContract(selected.contractId, "transfer", [
-      StellarSdk.Address.fromString(publicKey).toScVal(),
-      StellarSdk.Address.fromString(toAddr).toScVal(),
-      StellarSdk.nativeToScVal(amountUnits, { type: "i128" }),
-    ]);
-    if (!tx.success || !tx.hash) {
-      // Under 1 XLM to an address with no account, or an asset the recipient has no trustline for.
-      const cantReceive =
-        selected.key !== HITZ_KEY ? recipientCantReceive(tx.error, selected.symbol) : null;
-      setState({ kind: "error", message: cantReceive ?? (tx.error || "Transfer failed") });
-      return;
-    }
-
-    // (3) Notify only on the email branch. We mirror the original copy:
-    //     the claim link logs the recipient in to the same derived
-    //     account that just received the asset.
-    const amountHuman = formatUnits(amountUnits, selected.decimals);
-    if (toEmailNormalized) {
-      setState({ kind: "notifying", toAddr, hash: tx.hash });
-      // The server reads the amount, asset and sender from the transaction.
-      await notifyClaim({ toEmail: toEmailNormalized, hash: tx.hash });
-    }
-
-    setState({
-      kind: "success",
-      hash: tx.hash,
-      toAddr,
-      amountHuman,
-      assetSymbol: selected.symbol,
-      toEmail: toEmailNormalized ?? undefined,
-    });
-    setAmount("");
-    setRecipient("");
-    refresh();
-    refreshAssets();
-  }, [
-    publicKey,
-    selected,
-    recipient,
-    amountUnits,
-    callContract,
-    refresh,
-    refreshAssets,
-  ]);
-
-  const busy =
-    state.kind === "resolving" ||
-    state.kind === "sending" ||
-    state.kind === "notifying";
-
-  const statusText: string | null =
-    state.kind === "resolving"
-      ? "Looking up the recipient…"
-      : state.kind === "sending"
-      ? `Sending ${selected?.symbol ?? "asset"} on-chain…`
-      : state.kind === "notifying"
-      ? "Notifying recipient by email…"
-      : null;
+  };
 
   const recipientHint: { text: string; tone: "muted" | "accent" | "warn" } =
     recipient.trim().length === 0
@@ -411,9 +281,7 @@ export default function SendToEmail() {
 
   // Display balance for the selected asset — formatted with up to 7
   // decimals trimmed to 4 to match the pre-existing HITZ display style.
-  const selectedBalanceDisplay = selected
-    ? fmtFixed(selected.balanceUnits, 4, selected.decimals)
-    : null;
+  const selectedBalanceDisplay = fmtFixed(selected.balanceUnits, 4, selected.decimals);
 
   return (
     <div className="side-card" style={{ textAlign: "left" }}>
@@ -431,134 +299,112 @@ export default function SendToEmail() {
         sign in and it is already there.
       </p>
 
-      <div className="field-group" style={{ marginBottom: 10 }}>
-        <div className="field-label">Recipient</div>
-        <input
-          type="text"
-          placeholder="friend@example.com or G…"
-          className="inp"
-          value={recipient}
-          onChange={(e) => setRecipient(e.target.value)}
-          disabled={busy}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <div style={{ fontSize: 11, color: hintColor, marginTop: 6 }}>
-          {recipientHint.text}
-        </div>
-      </div>
-
-      <div className="field-group" style={{ marginBottom: 10 }}>
-        <div className="field-label">Asset</div>
-        <select
-          className="inp"
-          value={selectedAssetKey}
-          onChange={(e) => setSelectedAssetKey(e.target.value)}
-          disabled={busy || loadingAssets || assetOptions.length === 0}
-        >
-          {assetOptions.map((opt) => (
-            <option key={opt.key} value={opt.key}>
-              {opt.symbol} · {fmtFixed(opt.balanceUnits, 4, opt.decimals)}
-            </option>
-          ))}
-        </select>
-        {loadingAssets && (
-          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
-            Loading balances…
+      <fieldset disabled={!!transfer.busy} className="min-w-0 transition-opacity disabled:opacity-60">
+        <div className="field-group" style={{ marginBottom: 10 }}>
+          <div className="field-label">Recipient</div>
+          <input
+            type="text"
+            placeholder="friend@example.com or G…"
+            className="inp"
+            value={recipient}
+            onChange={(e) => {
+              setRecipient(e.target.value);
+              transfer.clear();
+            }}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <div style={{ fontSize: 11, color: hintColor, marginTop: 6 }}>
+            {recipientHint.text}
           </div>
-        )}
-      </div>
+        </div>
 
-      <div className="field-group" style={{ marginBottom: 14 }}>
-        <div
-          className="field-label"
-          style={{ display: "flex", justifyContent: "space-between" }}
-        >
-          <span>Amount{selected ? ` (${selected.symbol})` : ""}</span>
-          {selectedBalanceDisplay !== null && (
+        <div className="field-group" style={{ marginBottom: 10 }}>
+          <div className="field-label">Asset</div>
+          <select
+            className="inp"
+            value={selected.key}
+            onChange={(e) => {
+              setSelectedAssetKey(e.target.value);
+              transfer.clear();
+            }}
+            disabled={loadingAssets}
+          >
+            {assetOptions.map((opt) => (
+              <option key={opt.key} value={opt.key}>
+                {opt.symbol} · {fmtFixed(opt.balanceUnits, 4, opt.decimals)}
+              </option>
+            ))}
+          </select>
+          {loadingAssets && (
+            <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>
+              Loading balances…
+            </div>
+          )}
+        </div>
+
+        <div className="field-group" style={{ marginBottom: 14 }}>
+          <div
+            className="field-label"
+            style={{ display: "flex", justifyContent: "space-between" }}
+          >
+            <span>Amount ({selected.symbol})</span>
             <span style={{ color: "var(--muted)", fontWeight: 400 }}>
               Balance: <span className="mono">{selectedBalanceDisplay}</span>
             </span>
+          </div>
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="0.0"
+            className="inp mono"
+            value={amount}
+            onChange={(e) => {
+              setAmount(typedAmount(e.target.value, selected.decimals));
+              transfer.clear();
+            }}
+          />
+          {insufficient && (
+            <div style={{ fontSize: 11, color: "var(--red)", marginTop: 6 }}>
+              Amount exceeds your {selected.symbol} balance.
+            </div>
           )}
         </div>
-        <input
-          type="text"
-          inputMode="decimal"
-          placeholder="0.0"
-          className="inp mono"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))}
-          disabled={busy}
-        />
-        {insufficient && (
-          <div style={{ fontSize: 11, color: "var(--red)", marginTop: 6 }}>
-            Amount exceeds your {selected?.symbol} balance.
-          </div>
-        )}
-      </div>
+      </fieldset>
 
       <button
         onClick={send}
-        disabled={!canSend || busy}
+        disabled={!canSend}
         className="w-full py-3 rounded-xl text-sm font-semibold transition-colors bg-accent hover:bg-accent-hover text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
       >
-        {!publicKey
-          ? "Connect to send"
-          : busy
-          ? statusText || "Working…"
-          : `Send${selected ? ` ${selected.symbol}` : ""} →`}
+        {!publicKey ? "Connect to send" : transfer.busy ?? `Send ${selected.symbol} →`}
       </button>
 
-      {state.kind === "success" && (
-        <div
-          style={{
-            marginTop: 12,
-            padding: 12,
-            borderRadius: 10,
-            background: "rgba(48,209,88,.08)",
-            border: "1px solid rgba(48,209,88,.25)",
-            fontSize: 12,
-            lineHeight: 1.5,
-          }}
-        >
-          <div style={{ color: "var(--green)", marginBottom: 4 }}>
-            Sent {state.amountHuman} {state.assetSymbol} to{" "}
-            {state.toEmail ?? (
-              <span className="mono">
-                {state.toAddr.slice(0, 6)}…{state.toAddr.slice(-4)}
-              </span>
-            )}
-            .
-          </div>
-          {state.toEmail && (
-            <div style={{ color: "var(--muted)" }}>
-              Derived address{" "}
-              <span className="mono" style={{ color: "var(--foreground)" }}>
-                {state.toAddr.slice(0, 6)}…{state.toAddr.slice(-4)}
-              </span>
-              . They&apos;ll get a claim email shortly.
-            </div>
-          )}
-          <a
-            href={`https://stellar.expert/explorer/public/tx/${state.hash}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              color: "var(--accent)",
-              fontSize: 11,
-              textDecoration: "none",
-            }}
-          >
-            View tx ↗
-          </a>
-        </div>
-      )}
-
-      {state.kind === "error" && (
-        <p style={{ color: "var(--red)", fontSize: 12, marginTop: 10 }}>
-          {state.message}
-        </p>
-      )}
+      <TxNote
+        of={transfer}
+        doing={({ amount, to }) => `Sending ${amount} to ${to}`}
+        done={({ amount, to }) => (
+          <>
+            You sent {amount} to {to}
+            <ClaimMail state={transfer.tx?.mail} again={transfer.mailAgain} />
+          </>
+        )}
+      />
     </div>
+  );
+}
+
+/** The rest of that sentence: whether the recipient has been told. Undefined when they gave no email address. */
+function ClaimMail({ state, again }: { state?: "sending" | "sent" | "failed"; again: () => void }) {
+  if (state === "sending") return <>. Emailing them a link to claim it…</>;
+  if (state === "sent") return <>. We emailed them a link to claim it.</>;
+  if (state !== "failed") return <>.</>;
+  return (
+    <>
+      , but we couldn&apos;t email them. It&apos;s theirs all the same: they sign in at skyhitz.io with that address to find it.{" "}
+      <button type="button" className="btn ghost btn-sm" style={{ marginBlock: 10 }} onClick={again}>
+        Send the email again
+      </button>
+    </>
   );
 }

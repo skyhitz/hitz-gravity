@@ -10,7 +10,7 @@
 
 import type * as StellarSdk from "@stellar/stellar-sdk";
 
-export { isValidEmail } from "./emailAddress";
+export { isValidEmail } from "./emailAddress.ts";
 
 export interface GatewayOk<T> {
   ok: true;
@@ -22,6 +22,9 @@ export interface GatewayErr {
 }
 export type GatewayResult<T> = GatewayOk<T> | GatewayErr;
 
+/** How long an answer may take. The slowest is a first swap, which opens an account and a trustline. */
+const ANSWER_MS = 90_000;
+
 async function call<T>(
   path: string,
   init?: RequestInit
@@ -29,6 +32,7 @@ async function call<T>(
   try {
     const resp = await fetch(path, {
       credentials: "include",
+      signal: AbortSignal.timeout(ANSWER_MS),
       ...init,
       headers: {
         "Content-Type": "application/json",
@@ -39,12 +43,13 @@ async function call<T>(
     if (!resp.ok) {
       return {
         ok: false,
-        error: typeof body.error === "string" ? body.error : `HTTP ${resp.status}`,
+        error: typeof body.error === "string" ? body.error : "Something went wrong on our side. Please try again.",
       };
     }
     return { ok: true, data: body as T };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } catch {
+    // The browser's own words differ and help nobody: "Failed to fetch", "Load failed", "signal timed out".
+    return { ok: false, error: "skyhitz.io can't be reached right now. Check your connection." };
   }
 }
 
@@ -116,17 +121,18 @@ export function resolveEmail(email: string) {
 }
 
 /**
- * Execute a contract call through the gas-sponsoring gateway. The server
- * derives the user's key from the session cookie, signs, fee-bumps with
- * the sponsor, and submits. Returns the final tx hash.
+ * Has the gateway check and sign a contract call of the email account. The
+ * server derives the user's key from the session cookie, signs, and fee-bumps
+ * with the sponsor. Nothing is sent yet: that is the page's to do
+ * (sendSigned in stellar.ts), so when this answer is lost, nothing happened.
  */
-export function execute(
+export function sign(
   contractId: string,
   method: string,
   args: StellarSdk.xdr.ScVal[]
 ) {
   const argsXdr = args.map((a) => a.toXDR("base64"));
-  return call<{ hash: string }>("/api/gateway/execute", {
+  return call<{ xdr: string }>("/api/gateway/sign", {
     method: "POST",
     body: JSON.stringify({ contractId, method, argsXdr }),
   });
@@ -140,6 +146,7 @@ export function notifyClaim(params: { toEmail: string; hash: string }) {
   return call<{ ok: true }>("/api/gateway/notify", {
     method: "POST",
     body: JSON.stringify(params),
+    signal: AbortSignal.timeout(30_000),
   });
 }
 

@@ -79,7 +79,7 @@ export function resolveLimits(ip: string): Limit[][] {
   return [[{ bucket: `resolve:ip:${ip}`, limit: 60, windowSeconds: 10 * MINUTES }]];
 }
 
-/** Attempts by one account: POST /api/gateway/execute, whether or not the call ends up being sent. */
+/** Attempts by one account: POST /api/gateway/sign, whether or not the call ends up being signed. */
 export function executeLimits(account: string): Limit[][] {
   return [
     [
