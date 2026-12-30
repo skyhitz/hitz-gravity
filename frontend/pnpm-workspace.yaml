@@ -1,3 +1,6 @@
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver
+# In minutes: two weeks. A bad release has time to be found out before it gets
+# in here, as .github/dependabot.yml does it for the workflows.
+minimumReleaseAge: 20160
