@@ -20,7 +20,7 @@ import { stamp } from "./format";
 
 // ─── Sign in ──────────────────────────────────────────────────────────────────
 
-/** Wallet users sign a challenge once (30 days); email users are signed in already. */
+/** Wallet users sign a challenge once (for 30 days, or until they disconnect); email users are signed in already. */
 export function useTerminalSignIn(onDone: () => void) {
   const { publicKey, connectionType, sign } = useWallet();
   const [busy, setBusy] = useState(false);

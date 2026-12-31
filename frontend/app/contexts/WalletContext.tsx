@@ -47,6 +47,7 @@ import type { ModuleInterface } from "@creit.tech/stellar-wallets-kit";
 import type * as StellarSdk from "@stellar/stellar-sdk";
 import * as gateway from "../lib/gateway";
 import { callSigned, checkSigned, sendSigned, type Progress } from "../lib/stellar";
+import { logout as leaveTerminal } from "../lib/terminal";
 import { resumeTransactions } from "../lib/transactions";
 import { unsent, type TxResult } from "../lib/tx-errors";
 import { appConnected, appModules, canOpenApps, connectApp, leaveApps, loadApps, pendingApp, resumeApp } from "../lib/wallet-app";
@@ -77,8 +78,10 @@ interface WalletContextValue {
   connectWallet: (id: string, signal: AbortSignal) => Promise<boolean>;
   /** Send magic-link email. Returns `{ok, error?}` so the modal can render state. */
   connectEmail: (email: string) => Promise<{ ok: boolean; error?: string }>;
-  /** Signs out of everything: the wallet and the email account. */
+  /** Signs out of everything: the wallet, the email account and the Terminal. */
   disconnect: () => Promise<void>;
+  /** From disconnecting until the server has ended the sign-ins too. */
+  signingOut: boolean;
   /** Legacy — wallet-mode XDR signer; throws for email sessions. */
   sign: (xdr: string, networkPassphrase: string) => Promise<string>;
   /**
@@ -170,6 +173,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [email, setEmail] = useState<string | null>(null);
   const [connectionType, setConnectionType] = useState<ConnectionType>(null);
   const [connecting, setConnecting] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   // Detaches this provider's listeners from the kit; null until they are attached.
   const detachKit = useRef<(() => void) | null>(null);
   const mounted = useRef(false);
@@ -362,9 +366,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setPublicKey(null);
     setEmail(null);
     setConnectionType(null);
-    // Both, whichever is in use: on a shared computer nobody may find the other one still signed in.
+    setSigningOut(true);
+    // All of them, whichever is in use: on a shared computer nobody may find another one still signed in.
     await Promise.all([
-      gateway.logout(),
+      Promise.allSettled([gateway.logout(), leaveTerminal()]).then(() => setSigningOut(false)),
       connectionType === "wallet" &&
         attachKit()
           .then(({ StellarWalletsKit }) => StellarWalletsKit.disconnect())
@@ -413,6 +418,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         connectWallet,
         connectEmail,
         disconnect,
+        signingOut,
         sign,
         callContract,
       }}

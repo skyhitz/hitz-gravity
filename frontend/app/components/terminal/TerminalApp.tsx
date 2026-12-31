@@ -30,7 +30,7 @@ import { CatalystPanel } from "./CatalystPanel";
 import { ResistanceCard } from "./ResistanceCard";
 
 export default function TerminalApp() {
-  const { publicKey, connectionType } = useWallet();
+  const { publicKey, connectionType, signingOut } = useWallet();
   const [me, setMe] = useState<Me | null>(null);
   /** The first answer to "who is this" came, or failed: `me` is null in between and after a failure. */
   const [isMeAnswered, setIsMeAnswered] = useState(false);
@@ -43,12 +43,12 @@ export default function TerminalApp() {
     api.plans().then(setPlans).catch(() => setPlans([]));
   }, []);
   useEffect(() => {
-    api
-      .me()
+    // Until the server has signed them out it would still answer with their plan and keys.
+    (signingOut ? Promise.resolve(api.NOBODY) : api.me())
       .then(setMe)
       .catch(() => setMe(null))
       .finally(() => setIsMeAnswered(true));
-  }, [version, publicKey, connectionType]);
+  }, [version, publicKey, connectionType, signingOut]);
 
   const paid = !!me && me.plan !== "free";
   const needsSignIn = connectionType === "wallet" && !!publicKey && me !== null && (me.via === "none" || me.account !== publicKey);
