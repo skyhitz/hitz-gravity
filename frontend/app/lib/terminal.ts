@@ -77,6 +77,9 @@ export interface Me {
   checkouts?: { id: string; plan: PlanId; periods: number; usd: number; asset: string; amount: string; status: string; created_at: string | null; tx_hash: string | null }[];
 }
 
+/** What the server says of a visitor who isn't signed in. */
+export const NOBODY: Me = { account: null, via: "none", plan: "free", plan_name: "Free", until: null };
+
 export interface Meta {
   plan: PlanId;
   dataset: string;

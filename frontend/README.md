@@ -349,9 +349,11 @@ data, sold by plan at [skyhitz.io/terminal](https://skyhitz.io/terminal/)
   emailed, oldest first (a cursor in `terminal_state`); a send that fails
   is tried again on the next run, five minutes later.
 - **Access:** wallets sign a challenge transaction that can never be
-  submitted (sequence 0, an HMAC'd nonce burnt after use); email accounts
-  use their session. API keys (`htz_…`) are shown once and stored as
-  SHA-256; a key reads data and cannot pay, make keys or change webhooks.
+  submitted (sequence 0, an HMAC'd nonce burnt after use) and stay signed in
+  for 30 days, or until they disconnect; email accounts use their session.
+  With both in one browser the email account counts: its session ends when a
+  wallet connects. API keys (`htz_…`) are shown once and stored as SHA-256; a
+  key reads data and cannot pay, make keys or change webhooks.
 - **Grants:** a plan given, not bought: the operator's own account for
   testing, a partner's trial (`terminal_grants`, migration
   `0007_terminal_grants.sql`). While a grant runs, the account has the

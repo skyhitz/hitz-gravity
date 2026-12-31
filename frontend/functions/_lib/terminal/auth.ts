@@ -234,7 +234,9 @@ export interface IdentifyDeps {
 
 /**
  * A key wins over cookies, and a key that is presented but unknown is refused rather than read as a
- * free visitor, so a revoked key fails loudly. Then the terminal cookie, then the email session.
+ * free visitor, so a revoked key fails loudly. Then the email session, then the terminal cookie: the
+ * session ends when its owner connects a wallet, but the cookie of a wallet lasts its 30 days, and would
+ * hide the plan of an email account that signs in after it.
  */
 export async function identify(request: Request, deps: IdentifyDeps): Promise<Caller> {
   const header = request.headers.get("Authorization");
@@ -246,12 +248,12 @@ export async function identify(request: Request, deps: IdentifyDeps): Promise<Ca
     if (!account) throw new AuthError(401, "invalid_key", "This API key is unknown or revoked.");
     return { account, via: "key", keyHash: hash };
   }
+  const email = await deps.emailAccount(request);
+  if (email) return { account: email, via: "email" };
   const token = cookieValue(request, COOKIE);
   if (token) {
     const s = await verifySession(token, deps.secret, deps.nowMs);
     if (s) return { account: s.account, via: "wallet" };
   }
-  const email = await deps.emailAccount(request);
-  if (email) return { account: email, via: "email" };
   return { account: null, via: "none" };
 }

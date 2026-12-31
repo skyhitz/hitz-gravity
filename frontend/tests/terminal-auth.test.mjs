@@ -89,7 +89,7 @@ test("API keys are random, shaped, and stored only as a digest", async () => {
   assert.match(await sha256Hex(a.key), /^[0-9a-f]{64}$/);
 });
 
-test("who is calling: a key first (unknown keys refused), then the terminal cookie, then email", async () => {
+test("who is calling: a key first (unknown keys refused), then the email session, then the terminal cookie", async () => {
   const { key } = newApiKey();
   const hash = await sha256Hex(key);
   const deps = { secret: SECRET, nowMs: T0, keyAccount: async (h) => (h === hash ? "GKEY" : null), emailAccount: async (r) => (r.headers.get("X-Email") ? "GEMAIL" : null) };
@@ -98,7 +98,8 @@ test("who is calling: a key first (unknown keys refused), then the terminal cook
   await assert.rejects(identify(req({ Authorization: `Bearer ${newApiKey().key}` }), deps), (e) => e.code === "invalid_key");
   await assert.rejects(identify(req({ Authorization: "Bearer nope" }), deps), (e) => e.code === "invalid_key");
   const tok = await signSession({ account: "GWALLET", exp: T0 / 1000 + 60 }, SECRET);
-  assert.deepEqual(await identify(req({ Cookie: `x=1; ${COOKIE}=${tok}`, "X-Email": "1" }), deps), { account: "GWALLET", via: "wallet" });
+  assert.deepEqual(await identify(req({ Cookie: `x=1; ${COOKIE}=${tok}` }), deps), { account: "GWALLET", via: "wallet" });
+  assert.deepEqual(await identify(req({ Cookie: `${COOKIE}=${tok}`, "X-Email": "1" }), deps), { account: "GEMAIL", via: "email" });
   assert.deepEqual(await identify(req({ Cookie: `${COOKIE}=junk`, "X-Email": "1" }), deps), { account: "GEMAIL", via: "email" });
   assert.deepEqual(await identify(req({}), deps), { account: null, via: "none" });
 });

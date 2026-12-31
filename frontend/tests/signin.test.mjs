@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { signSession, verifySession } from "../functions/_lib/jwt.ts";
 import { deploy, SITE, wait } from "./helpers/worker.mjs";
 
@@ -250,4 +250,40 @@ test("the site's own origin is the only one a sign-in link leads to", async () =
   const links = w.mails[0].text.match(/https?:\/\/[^\s"'<>)]+token=/g);
   assert.ok(links.length > 0);
   for (const link of links) assert.equal(link, `${SITE}/auth/verify/?token=`);
+});
+
+// ─── The Terminal ─────────────────────────────────────────────────────────────
+
+/** Signs a wallet in to the Terminal, as its page does after a tap on "Sign in". */
+async function signInWallet(browser, wallet) {
+  const account = wallet.publicKey();
+  const challenge = (await browser.post("/api/terminal/auth/challenge", { account })).body;
+  const tx = TransactionBuilder.fromXDR(challenge.xdr, Networks.PUBLIC);
+  tx.sign(wallet);
+  assert.equal((await browser.post("/api/terminal/auth/verify", { account, xdr: tx.toXDR() })).status, 200);
+}
+
+const onTerminal = async (browser) => {
+  const { account, via, plan } = (await browser.get("/api/terminal/me")).body;
+  return { account, via, plan };
+};
+
+test("the Terminal goes by the email account in use, not by a wallet that signed in there before", async () => {
+  const w = await deploy();
+  const browser = w.browser();
+  const wallet = Keypair.random();
+  await signInWallet(browser, wallet);
+  assert.deepEqual(await onTerminal(browser), { account: wallet.publicKey(), via: "wallet", plan: "free" });
+
+  const account = await w.addressOf(ALICE);
+  await w.env.DB.prepare("INSERT INTO terminal_grants (account, plan, until, note, created_at) VALUES (?, 'institutional', NULL, 'test', 0)").bind(account).run();
+  await browser.post("/api/auth/verify", { token: await askFor(w, browser) });
+  assert.deepEqual(await onTerminal(browser), { account, via: "email", plan: "institutional" });
+
+  // Connecting a wallet ends the email session, and the wallet's sign-in counts again.
+  await browser.post("/api/auth/logout");
+  assert.deepEqual(await onTerminal(browser), { account: wallet.publicKey(), via: "wallet", plan: "free" });
+  // Disconnect ends both.
+  await browser.post("/api/terminal/auth/logout");
+  assert.deepEqual(await onTerminal(browser), { account: null, via: "none", plan: "free" });
 });
