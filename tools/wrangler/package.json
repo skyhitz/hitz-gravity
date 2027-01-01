@@ -3,6 +3,6 @@
   "description": "The wrangler that deploy-frontend.yml and deploy-docs.yml run with the Cloudflare token. In a package of its own, so that the lockfile pins it and everything it brings by hash, and nothing else is installed next to it.",
   "private": true,
   "dependencies": {
-    "wrangler": "4.173.1"
+    "wrangler": "4.176.0"
   }
 }
